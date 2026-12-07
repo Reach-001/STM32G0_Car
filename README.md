@@ -17,6 +17,9 @@ STM32G0_Car/
 ├── ESP32_UI/         # ESP32-S3 2.8" 320x240 LVGL 9 中文触控界面 + NimBLE 蓝牙桥接固件
 │   ├── main/         # 显示/触摸驱动、5页清新薄荷绿UI、4bpp中文字库、UART0/BLE双核桥接
 │   └── README.md     # ESP32-S3 硬件引脚、LVGL 依赖拉取与编译烧录说明
+├── reach_car_ble_ui/ # Web Bluetooth 蓝牙遥控上位机网页（直连 Reach_Car FFF0/FFF1/FFF2）
+│   ├── index.html    # 单文件清新薄荷绿遥控与串口日志界面（支持 CSV v1 与 Legacy 模式）
+│   └── README.md     # 上位机使用说明
 └── README.md         # 本说明文档
 ```
 
@@ -100,4 +103,7 @@ cd ESP32_UI
 idf.py -p /dev/cu.usbmodem1101 build flash
 ```
 
-更多串口协议细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)，ESP32 端说明请参阅 [ESP32_UI/README.md](ESP32_UI/README.md)。
+### Web Bluetooth 蓝牙上位机（`reach_car_ble_ui`）
+在支持 Web Bluetooth 的浏览器（Chrome / Edge）中打开 `reach_car_ble_ui/index.html`（或通过本地静态服务 `python3 -m http.server -d reach_car_ble_ui 8080` 访问），搜索并连接 `Reach_Car` 即可进行摇杆遥控与实时日志调试。
+
+更多串口协议细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)，ESP32 端说明请参阅 [ESP32_UI/README.md](ESP32_UI/README.md)，蓝牙网页端说明请参阅 [reach_car_ble_ui/README.md](reach_car_ble_ui/README.md)。
