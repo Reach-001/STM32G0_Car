@@ -11,7 +11,6 @@
 
 #include "app_web_server.h"
 #include "app_car_state.h"
-#include "app_fleet_client.h"
 #include "app_uart_stm32.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
@@ -21,8 +20,6 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include <ctype.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -264,170 +261,32 @@ void app_web_server_broadcast_text(const char *text)
     }
 }
 
-/* 简易 URL-Form 解码工具，用于 POST /api/fleet 车队配网 */
-static void url_decode(const char *src, char *dst, size_t dst_sz)
-{
-    size_t di = 0;
-    for (size_t i = 0; src[i] != '\0' && di + 1 < dst_sz; i++)
-    {
-        if (src[i] == '+')
-        {
-            dst[di++] = ' ';
-        }
-        else if (src[i] == '%' && isxdigit((unsigned char)src[i + 1]) && isxdigit((unsigned char)src[i + 2]))
-        {
-            char hex[3] = { src[i + 1], src[i + 2], '\0' };
-            dst[di++] = (char)strtol(hex, NULL, 16);
-            i += 2;
-        }
-        else
-        {
-            dst[di++] = src[i];
-        }
-    }
-    dst[di] = '\0';
-}
-
-static bool form_get_field(const char *body, const char *key, char *out, size_t out_sz)
-{
-    size_t klen = strlen(key);
-    const char *p = body;
-    while (p != NULL && *p != '\0')
-    {
-        if (strncmp(p, key, klen) == 0 && p[klen] == '=')
-        {
-            const char *val = p + klen + 1;
-            const char *amp = strchr(val, '&');
-            size_t vlen = (amp != NULL) ? (size_t)(amp - val) : strlen(val);
-            char raw[128];
-            if (vlen >= sizeof(raw)) vlen = sizeof(raw) - 1;
-            memcpy(raw, val, vlen);
-            raw[vlen] = '\0';
-            url_decode(raw, out, out_sz);
-            return true;
-        }
-        const char *amp = strchr(p, '&');
-        p = (amp != NULL) ? (amp + 1) : NULL;
-    }
-    return false;
-}
-
-static esp_err_t api_fleet_get_handler(httpd_req_t *req)
-{
-    fleet_cfg_t cfg;
-    car_state_t st;
-    app_fleet_client_get_cfg(&cfg);
-    app_car_state_snapshot(&st);
-
-    char resp[320];
-    snprintf(resp, sizeof(resp),
-             "{\"car_id\":\"%s\",\"sta_ssid\":\"%s\",\"hub_host\":\"%s\","
-             "\"hub_port\":%u,\"enabled\":%s,\"sta_ip\":\"%s\",\"hub_online\":%s}",
-             cfg.car_id, cfg.sta_ssid, cfg.hub_host,
-             (unsigned)cfg.hub_port, cfg.enabled ? "true" : "false",
-             st.sta_ip, st.fleet_online ? "true" : "false");
-
-    httpd_resp_set_type(req, "application/json; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
-}
-
-static esp_err_t api_fleet_post_handler(httpd_req_t *req)
-{
-    if (req->content_len <= 0 || req->content_len > 384)
-    {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad body");
-    }
-    char body[388];
-    int n = httpd_req_recv(req, body, (size_t)req->content_len);
-    if (n <= 0)
-    {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "recv fail");
-    }
-    body[n] = '\0';
-
-    fleet_cfg_t cfg;
-    app_fleet_client_get_cfg(&cfg);
-    char tmp[65];
-    bool update_pass = false;
-
-    if (form_get_field(body, "car_id", tmp, sizeof(tmp)) && tmp[0] != '\0')
-    {
-        strncpy(cfg.car_id, tmp, sizeof(cfg.car_id) - 1);
-    }
-    if (form_get_field(body, "sta_ssid", tmp, sizeof(tmp)))
-    {
-        strncpy(cfg.sta_ssid, tmp, sizeof(cfg.sta_ssid) - 1);
-    }
-    if (form_get_field(body, "sta_pass", tmp, sizeof(tmp)) && tmp[0] != '\0')
-    {
-        strncpy(cfg.sta_pass, tmp, sizeof(cfg.sta_pass) - 1);
-        update_pass = true;
-    }
-    if (form_get_field(body, "hub_host", tmp, sizeof(tmp)))
-    {
-        strncpy(cfg.hub_host, tmp, sizeof(cfg.hub_host) - 1);
-    }
-    if (form_get_field(body, "hub_port", tmp, sizeof(tmp)))
-    {
-        int p = atoi(tmp);
-        if (p > 0 && p <= 65535) cfg.hub_port = (uint16_t)p;
-    }
-    if (form_get_field(body, "enabled", tmp, sizeof(tmp)))
-    {
-        cfg.enabled = (tmp[0] == '1' || tmp[0] == 't');
-    }
-
-    app_fleet_client_save_and_apply(&cfg, update_pass);
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, "{\"ok\":true}");
-}
-
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
-    if (base == WIFI_EVENT)
+    (void)base;
+    (void)data;
+    if (id == WIFI_EVENT_AP_STACONNECTED)
     {
-        if (id == WIFI_EVENT_AP_STACONNECTED)
+        wifi_sta_list_t sta_list;
+        if (esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK)
         {
-            wifi_sta_list_t sta_list;
-            if (esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK)
-            {
-                app_car_state_lock();
-                app_car_state_mut_locked()->wifi_sta_cnt = (uint8_t)sta_list.num;
-                app_car_state_unlock();
-            }
-        }
-        else if (id == WIFI_EVENT_AP_STADISCONNECTED)
-        {
-            wifi_sta_list_t sta_list;
-            uint8_t n = 0;
-            if (esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK)
-            {
-                n = (uint8_t)sta_list.num;
-            }
             app_car_state_lock();
-            app_car_state_mut_locked()->wifi_sta_cnt = n;
+            app_car_state_mut_locked()->wifi_sta_cnt = (uint8_t)sta_list.num;
             app_car_state_unlock();
         }
-        else if (id == WIFI_EVENT_STA_DISCONNECTED)
-        {
-            app_fleet_client_on_sta_lost_ip();
-            fleet_cfg_t cfg;
-            app_fleet_client_get_cfg(&cfg);
-            if (cfg.enabled && cfg.sta_ssid[0] != '\0')
-            {
-                (void)esp_wifi_connect();
-            }
-        }
     }
-    else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
+    else if (id == WIFI_EVENT_AP_STADISCONNECTED)
     {
-        ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
-        char ipbuf[16];
-        snprintf(ipbuf, sizeof(ipbuf), IPSTR, IP2STR(&ev->ip_info.ip));
-        ESP_LOGI(TAG, "STA connected to router, IP=%s", ipbuf);
-        app_fleet_client_on_sta_got_ip(ipbuf);
+        wifi_sta_list_t sta_list;
+        uint8_t n = 0;
+        if (esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK)
+        {
+            n = (uint8_t)sta_list.num;
+        }
+        app_car_state_lock();
+        app_car_state_mut_locked()->wifi_sta_cnt = n;
+        app_car_state_unlock();
     }
 }
 
@@ -439,17 +298,11 @@ void app_web_server_init(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_ap();
-    esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT,
                                                         ESP_EVENT_ANY_ID,
-                                                        &wifi_event_handler,
-                                                        NULL,
-                                                        NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
-                                                        IP_EVENT_STA_GOT_IP,
                                                         &wifi_event_handler,
                                                         NULL,
                                                         NULL));
@@ -469,9 +322,6 @@ void app_web_server_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-
-    /* 启动车队客户端（若 NVS 中已配路由器，会自动切换为 APSTA 连路由并接入 Fleet_Hub） */
-    app_fleet_client_init();
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.core_id = 0;
@@ -495,25 +345,11 @@ void app_web_server_init(void)
         .user_ctx = NULL,
         .is_websocket = true,
     };
-    static const httpd_uri_t uri_fleet_get = {
-        .uri = "/api/fleet",
-        .method = HTTP_GET,
-        .handler = api_fleet_get_handler,
-        .user_ctx = NULL,
-    };
-    static const httpd_uri_t uri_fleet_post = {
-        .uri = "/api/fleet",
-        .method = HTTP_POST,
-        .handler = api_fleet_post_handler,
-        .user_ctx = NULL,
-    };
 
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uri_index));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uri_ws));
-    ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uri_fleet_get));
-    ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uri_fleet_post));
     ESP_ERROR_CHECK(httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, http_404_redirect_handler));
 
-    ESP_LOGI(TAG, "Wi-Fi SoftAP '%s' (pass '%s') + HTTP/WS/Fleet API @ http://192.168.4.1 ready",
+    ESP_LOGI(TAG, "Wi-Fi SoftAP '%s' (pass '%s') + HTTP/WS server @ http://192.168.4.1 ready",
              CAR_WIFI_AP_SSID, CAR_WIFI_AP_PASS);
 }

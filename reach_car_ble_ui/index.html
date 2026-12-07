@@ -223,67 +223,12 @@
       /* 页面导航标签 */
       .tabs {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 6px;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 14px;
         padding: 6px;
-      }
-
-      /* 车队总控卡片墙 */
-      .fleet-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-        gap: 10px;
-      }
-
-      .car-card {
-        background: #f8fbf9;
-        border: 2px solid var(--border);
-        border-radius: 14px;
-        padding: 12px;
-        display: grid;
-        gap: 8px;
-        transition: border-color 120ms ease, background 120ms ease;
-      }
-
-      .car-card.focused {
-        border-color: var(--mint);
-        background: #ffffff;
-      }
-
-      .car-card.offline {
-        opacity: 0.55;
-      }
-
-      .car-card-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-      }
-
-      .car-card-id {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-weight: 800;
-        font-size: 15px;
-        cursor: pointer;
-      }
-
-      .car-card-metrics {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 4px 8px;
-        font-size: 12px;
-        color: var(--muted);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .car-card-metrics strong {
-        color: var(--text);
       }
 
       .tab-btn {
@@ -747,13 +692,11 @@
         <div class="brand">
           <span class="brand-title">Reach_Car</span>
           <span id="conn-pill" class="pill"><span class="dot"></span>未连接</span>
-          <span id="focus-pill" class="pill blue" style="display: none">聚焦: -</span>
         </div>
         <div class="top-actions">
           <select id="transport-select" aria-label="连接通道">
-            <option value="hub">车队中枢 (多车)</option>
-            <option value="ws">单车 Wi-Fi</option>
-            <option value="ble">单车 BLE</option>
+            <option value="ws">Wi-Fi (全平台)</option>
+            <option value="ble">BLE 蓝牙 (Chrome)</option>
           </select>
           <button id="connect-btn" class="btn-mint">连接</button>
           <button id="disconnect-btn" class="btn-white" disabled>断开</button>
@@ -792,59 +735,13 @@
         </div>
       </section>
 
-      <!-- 5 功能分页 -->
+      <!-- 4 功能分页 -->
       <nav class="tabs" role="tablist">
-        <button class="tab-btn" data-tab="fleet">车队群控</button>
         <button class="tab-btn active" data-tab="drive">遥控波形</button>
         <button class="tab-btn" data-tab="cal">红外/舵机</button>
         <button class="tab-btn" data-tab="tune">PID调参</button>
-        <button class="tab-btn" data-tab="console">配网/终端</button>
+        <button class="tab-btn" data-tab="console">串口终端</button>
       </nav>
-
-      <!-- Tab 0: 多车车队批量控制 -->
-      <section id="pane-fleet" class="tab-pane">
-        <div class="card">
-          <div class="card-hdr">
-            <div>
-              <h2 class="card-title">车队批量控制面板</h2>
-              <div id="fleet-summary" class="card-sub">连接到车队中枢 (Fleet_Hub) 后自动发现局域网内全部小车</div>
-            </div>
-            <div style="display: flex; gap: 6px; flex-wrap: wrap">
-              <button id="btn-fleet-all" class="btn-white" style="padding: 6px 10px; font-size: 12px">全选在线</button>
-              <button id="btn-fleet-none" class="btn-white" style="padding: 6px 10px; font-size: 12px">清空勾选</button>
-            </div>
-          </div>
-
-          <div class="btn-row" style="margin-bottom: 10px">
-            <button id="btn-batch-track" class="btn-mint">批量巡线</button>
-            <button id="btn-batch-stagger" class="btn-blue">编队依次发车</button>
-            <button id="btn-batch-idle" class="btn-mint-soft">批量待机</button>
-            <button id="btn-batch-stop" class="btn-red">全体急停</button>
-          </div>
-
-          <div class="form-row" style="margin-bottom: 0">
-            <span style="font-size: 13px; font-weight: 700">编队间隔(ms)</span>
-            <input id="stagger-ms" type="text" value="800" style="max-width: 82px; text-align: center" />
-            <span style="font-size: 13px; font-weight: 700">批量巡线速</span>
-            <input id="batch-spd" type="text" value="400" style="max-width: 82px; text-align: center" />
-            <button id="btn-batch-spd" class="btn-blue-soft" style="padding: 8px 12px; font-size: 13px">下发速度</button>
-            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; cursor: pointer; margin-left: auto">
-              <input id="batch-joy-chk" type="checkbox" />
-              摇杆/键盘同步控勾选车辆
-            </label>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-hdr">
-            <h2 class="card-title">在线车辆列表</h2>
-            <span class="card-sub">勾选用于批量下发；点击「聚焦单控」查看该车波形与调参</span>
-          </div>
-          <div id="fleet-grid" class="fleet-grid">
-            <div class="card-sub">暂无小车接入。请在电脑运行 <code>python3 Fleet_Hub/server.py</code>，并在各小车完成「车队配网」。</div>
-          </div>
-        </div>
-      </section>
 
       <!-- Tab 1: 遥控与实时轮速波形 -->
       <section id="pane-drive" class="tab-pane active">
@@ -1128,40 +1025,15 @@
         </div>
       </section>
 
-      <!-- Tab 4: 车队配网 & 串口调试终端 -->
+      <!-- Tab 4: 串口调试终端 & 连接设置 -->
       <section id="pane-console" class="tab-pane">
-        <!-- 单车连接 ESP32 时可配置路由器与中枢 IP，写入 NVS 掉电保存 -->
-        <div class="card" id="fleet-cfg-card">
-          <div class="card-hdr">
-            <div>
-              <h2 class="card-title">单车入网配置（写入 ESP32 Flash）</h2>
-              <div id="fcfg-status" class="card-sub">在单车热点 http://192.168.4.1 下可配置车号、路由器与车队中枢地址</div>
-            </div>
-            <button id="btn-fcfg-load" class="btn-white" style="padding: 6px 10px; font-size: 12px">读取配置</button>
-          </div>
-          <div class="form-row">
-            <input id="fcfg-id" type="text" placeholder="车号 如 CAR_01" style="max-width: 140px" />
-            <input id="fcfg-ssid" type="text" placeholder="路由器 Wi-Fi 名称" />
-            <input id="fcfg-pass" type="text" placeholder="路由器 Wi-Fi 密码" />
-          </div>
-          <div class="form-row" style="margin-bottom: 0">
-            <input id="fcfg-host" type="text" placeholder="中枢电脑局域网 IP (如 192.168.1.100)" />
-            <input id="fcfg-port" type="text" value="8080" placeholder="端口" style="max-width: 90px" />
-            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; cursor: pointer">
-              <input id="fcfg-en" type="checkbox" checked />
-              启用车队连网
-            </label>
-            <button id="btn-fcfg-save" class="btn-mint">保存并重连</button>
-          </div>
-        </div>
-
         <div class="card">
           <div class="card-hdr">
             <h2 class="card-title">连接设置 & 手动指令发送</h2>
           </div>
 
           <div class="form-row">
-            <input id="ws-url-input" type="text" placeholder="ws://192.168.1.100:8080/ws/ui 或 ws://192.168.4.1/ws" />
+            <input id="ws-url-input" type="text" placeholder="ws://192.168.4.1/ws" />
             <input id="ble-name-input" type="text" value="Reach" placeholder="BLE 名称前缀" style="max-width: 160px" />
           </div>
 
@@ -1228,35 +1100,25 @@
           wavePaused: false,
           waveData: [],
           toastTimer: null,
-          fleetCars: [],
-          selectedCars: new Set(),
-          focusedCar: "",
         };
 
-        /* 自动识别打开来源：
-         * - 192.168.4.1 -> 单车 ESP32 SoftAP (ws)
-         * - HTTP 局域网非 192.168.4.1 (如 Fleet_Hub :8080) -> 车队中枢 (hub)
-         * - HTTPS -> 电脑 BLE (ble)
-         */
-        const isEspAp = location.protocol === "http:" && location.hostname === "192.168.4.1";
-        const isHubHost =
+        /* 初始化默认 WebSocket 地址与通道：从 ESP32 热点打开自动走 Wi-Fi，从 HTTPS 公网打开默认 BLE */
+        const isHttpHost =
           location.protocol === "http:" &&
-          !isEspAp &&
-          (location.port === "8080" || (location.hostname && location.hostname !== ""));
-        let defaultWsUrl = "ws://192.168.4.1/ws";
-        if (isHubHost) {
-          app.transport = "hub";
-          defaultWsUrl = `ws://${location.host}/ws/ui`;
-        } else if (isEspAp) {
-          app.transport = "ws";
-          defaultWsUrl = `ws://${location.host}/ws`;
-        } else if (location.protocol === "https:" && navigator.bluetooth) {
+          location.hostname &&
+          location.hostname !== "localhost" &&
+          location.hostname !== "127.0.0.1";
+        const defaultWsUrl = isHttpHost
+          ? `ws://${location.host}/ws`
+          : "ws://192.168.4.1/ws";
+        $("ws-url-input").value = defaultWsUrl;
+        if (location.protocol === "https:" && navigator.bluetooth) {
+          $("transport-select").value = "ble";
           app.transport = "ble";
         } else {
+          $("transport-select").value = "ws";
           app.transport = "ws";
         }
-        $("transport-select").value = app.transport;
-        $("ws-url-input").value = defaultWsUrl;
 
         function toast(msg) {
           const el = $("toast");
@@ -1297,47 +1159,16 @@
         function setConnUi(ok, label) {
           app.connected = ok;
           const pill = $("conn-pill");
-          pill.className = "pill" + (ok ? (app.transport === "ble" ? " blue" : " online") : "");
+          pill.className = "pill" + (ok ? (app.transport === "ws" ? " online" : " blue") : "");
           pill.innerHTML = `<span class="dot"></span>${label}`;
           $("connect-btn").disabled = ok;
           $("disconnect-btn").disabled = !ok;
           $("transport-select").disabled = ok;
-          updateFocusPill();
         }
 
-        function updateFocusPill() {
-          const el = $("focus-pill");
-          if (app.transport !== "hub" || !app.connected) {
-            el.style.display = "none";
-            return;
-          }
-          el.style.display = "inline-flex";
-          if ($("batch-joy-chk").checked && app.selectedCars.size > 0) {
-            el.textContent = `群控: ${app.selectedCars.size}台`;
-          } else {
-            el.textContent = `聚焦: ${app.focusedCar || "无"}`;
-          }
-        }
-
-        function sendHubObj(obj) {
-          if (!app.ws || app.ws.readyState !== WebSocket.OPEN) return;
-          app.ws.send(JSON.stringify(obj));
-        }
-
-        /* ---------------- 统一发送接口（车队中枢 / 单车 WS / 单车 BLE） ---------------- */
-        async function sendText(str, forceTargets) {
+        /* ---------------- 统一发送接口（Wi-Fi WS + BLE 队列防冲突） ---------------- */
+        async function sendText(str) {
           const bytes = enc.encode(str);
-          if (app.transport === "hub") {
-            if (!app.ws || app.ws.readyState !== WebSocket.OPEN) return;
-            let targets = forceTargets;
-            if (!targets) {
-              targets = app.focusedCar ? [app.focusedCar] : [];
-            }
-            if (targets !== "ALL" && targets.length === 0) return;
-            sendHubObj({ type: "cmd", targets, line: str });
-            log("tx", `[${targets === "ALL" ? "ALL" : targets.join(",")}] ${str}`, bytes);
-            return;
-          }
           if (app.transport === "ws") {
             if (!app.ws || app.ws.readyState !== WebSocket.OPEN) return;
             app.ws.send(str);
@@ -1345,6 +1176,7 @@
             return;
           }
           if (!app.bleWrite) return;
+          /* BLE 队列最多保留 4 条，超载时丢弃中间摇杆帧保留最新指令 */
           if (app.bleQueue.length >= 4) app.bleQueue.shift();
           app.bleQueue.push({ str, bytes });
           drainBleQueue();
@@ -1370,168 +1202,46 @@
           app.bleBusy = false;
         }
 
-        /* ---------------- Wi-Fi / 车队中枢 WebSocket 连接 ---------------- */
+        /* ---------------- Wi-Fi WebSocket 连接 ---------------- */
         function connectWs() {
           app.wsManualClose = false;
           clearTimeout(app.wsReconnectTimer);
-          const isHub = app.transport === "hub";
-          let url = $("ws-url-input").value.trim();
-          if (!url) {
-            url = isHub ? `ws://${location.host}/ws/ui` : "ws://192.168.4.1/ws";
-          }
-          setConnUi(false, isHub ? "连接中枢..." : "连接 Wi-Fi...");
+          const url = $("ws-url-input").value.trim() || defaultWsUrl;
+          setConnUi(false, "连接 Wi-Fi...");
           log("sys", `连接 ${url}`);
           const ws = new WebSocket(url);
           app.ws = ws;
 
           ws.onopen = () => {
-            setConnUi(true, isHub ? "车队中枢" : "Wi-Fi 已连");
-            toast(isHub ? "车队中枢已连接" : "Wi-Fi 已连接");
-            if (isHub) {
-              sendHubObj({ type: "roster" });
-            } else {
-              sendText("GET,PARAM\r\n");
-              sendText("GET,STAT\r\n");
-              sendText("GET,SRV\r\n");
-              if (app.activeTab === "cal") {
-                sendText("MOS,1\r\n");
-                sendText("GET,ENV\r\n");
-              }
+            setConnUi(true, "Wi-Fi 已连");
+            log("sys", "WebSocket 已建立，正在同步小车参数");
+            toast("Wi-Fi 已连接");
+            sendText("GET,PARAM\r\n");
+            sendText("GET,STAT\r\n");
+            sendText("GET,SRV\r\n");
+            if (app.activeTab === "cal") {
+              sendText("MOS,1\r\n");
+              sendText("GET,ENV\r\n");
             }
           };
 
           ws.onmessage = (ev) => {
             const txt = typeof ev.data === "string" ? ev.data : "";
-            if (isHub) {
-              handleHubMessage(txt);
-            } else {
-              feedRxChunk(txt, enc.encode(txt));
-            }
+            feedRxChunk(txt, enc.encode(txt));
           };
 
           ws.onerror = () => {
-            log("err", isHub ? "中枢连接异常（请确认已启动 Fleet_Hub/server.py）" : "Wi-Fi 连接异常（请确认已连上小车热点 Reach_Car）");
+            log("err", "WebSocket 连接异常（请确认已连上小车 Wi-Fi: Reach_Car）");
           };
 
           ws.onclose = () => {
             app.ws = null;
             setConnUi(false, "未连接");
             stopJoyLoop();
-            if (!app.wsManualClose && (isHubHost || isEspAp)) {
+            if (!app.wsManualClose && isHttpHost) {
               app.wsReconnectTimer = setTimeout(connectWs, 2000);
             }
           };
-        }
-
-        function handleHubMessage(raw) {
-          let obj;
-          try { obj = JSON.parse(raw); } catch (_) { return; }
-          if (obj.type === "roster") {
-            app.fleetCars = obj.cars || [];
-            const onlineIds = app.fleetCars.filter((c) => c.online).map((c) => c.id);
-            /* 首次上线自动勾选并聚焦第一台车 */
-            if (!app.focusedCar && onlineIds.length > 0) {
-              app.focusedCar = onlineIds[0];
-              sendText("GET,PARAM\r\n", [app.focusedCar]);
-              sendText("GET,SRV\r\n", [app.focusedCar]);
-            }
-            for (const id of onlineIds) {
-              if (!app.selectedCars.has(id) && app.selectedCars.size === 0) {
-                app.selectedCars.add(id);
-              }
-            }
-            renderFleetGrid();
-            updateFocusPill();
-            return;
-          }
-          if (obj.type === "rx") {
-            if (obj.id === app.focusedCar) {
-              log("rx", `[${obj.id}] ${obj.line}`);
-              handleLine(obj.line);
-            } else if (!obj.line.startsWith("STAT,") && !obj.line.startsWith("TRK,")) {
-              log("rx", `[${obj.id}] ${obj.line}`);
-            }
-            return;
-          }
-          if (obj.type === "sys") {
-            log("sys", obj.msg || "");
-            toast(obj.msg || "");
-          }
-        }
-
-        function renderFleetGrid() {
-          const grid = $("fleet-grid");
-          const cars = app.fleetCars;
-          const onlineCnt = cars.filter((c) => c.online).length;
-          $("fleet-summary").textContent = `在线 ${onlineCnt} 台 / 历史 ${cars.length} 台 · 已勾选 ${app.selectedCars.size} 台`;
-
-          if (cars.length === 0) {
-            grid.innerHTML = `<div class="card-sub">尚无小车上线。请确认小车已连接同一路由器并填入本机 IP。</div>`;
-            return;
-          }
-
-          grid.innerHTML = "";
-          for (const c of cars) {
-            const st = c.stat || {};
-            const card = document.createElement("div");
-            card.className =
-              "car-card" +
-              (c.id === app.focusedCar ? " focused" : "") +
-              (c.online ? "" : " offline");
-            const checked = app.selectedCars.has(c.id) ? "checked" : "";
-            const batV = st.bat_mv > 0 ? `${(st.bat_mv / 1000).toFixed(2)}V (${st.bat_pct}%)` : "--";
-            const modeStr = MODE_NAMES[st.mode] || "待机";
-            card.innerHTML = `
-              <div class="car-card-top">
-                <label class="car-card-id">
-                  <input type="checkbox" class="car-chk" data-id="${c.id}" ${checked} />
-                  <span>${c.id}</span>
-                </label>
-                <span class="pill ${c.online ? "online" : ""}">${c.online ? modeStr : "离线"}</span>
-              </div>
-              <div class="car-card-metrics">
-                <span>IP: <strong>${c.ip || "-"}</strong></span>
-                <span>电量: <strong style="color:${st.bat_low ? "var(--red)" : ""}">${batV}</strong></span>
-                <span>左速: <strong>${st.vl || 0}</strong></span>
-                <span>右速: <strong>${st.vr || 0}</strong></span>
-              </div>
-              <div style="display:flex; gap:6px">
-                <button class="btn-mint-soft btn-focus-car" data-id="${c.id}" style="flex:1; padding:7px 8px; font-size:12px">
-                  ${c.id === app.focusedCar ? "已聚焦" : "聚焦单控"}
-                </button>
-                <button class="btn-red-soft btn-stop-one" data-id="${c.id}" style="padding:7px 10px; font-size:12px">停</button>
-              </div>
-            `;
-            grid.appendChild(card);
-          }
-
-          grid.querySelectorAll(".car-chk").forEach((chk) => {
-            chk.addEventListener("change", (e) => {
-              const id = e.target.dataset.id;
-              if (e.target.checked) app.selectedCars.add(id);
-              else app.selectedCars.delete(id);
-              $("fleet-summary").textContent = `在线 ${onlineCnt} 台 / 历史 ${cars.length} 台 · 已勾选 ${app.selectedCars.size} 台`;
-              updateFocusPill();
-            });
-          });
-          grid.querySelectorAll(".btn-focus-car").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              app.focusedCar = btn.dataset.id;
-              app.waveData = [];
-              drawWave();
-              renderFleetGrid();
-              updateFocusPill();
-              sendText("GET,PARAM\r\n", [app.focusedCar]);
-              sendText("GET,SRV\r\n", [app.focusedCar]);
-              toast(`已聚焦 ${app.focusedCar}`);
-            });
-          });
-          grid.querySelectorAll(".btn-stop-one").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              sendText("S\r\n", [btn.dataset.id]);
-              toast(`已急停 ${btn.dataset.id}`);
-            });
-          });
         }
 
         /* ---------------- BLE 连接 ---------------- */
@@ -1797,11 +1507,7 @@
               : `${joy.spd},${joy.ang}\r\n`;
           if (!force && payload === joy.lastPayload) return;
           joy.lastPayload = payload;
-          const targets =
-            app.transport === "hub" && $("batch-joy-chk").checked
-              ? Array.from(app.selectedCars)
-              : undefined;
-          sendText(payload, targets);
+          sendText(payload);
         }
 
         function updateJoyFromPointer(clientX, clientY) {
@@ -2009,107 +1715,15 @@
 
         $("transport-select").addEventListener("change", (e) => {
           app.transport = e.target.value;
-          if (app.transport === "hub") {
-            $("ws-url-input").value = isHubHost ? `ws://${location.host}/ws/ui` : "ws://192.168.1.100:8080/ws/ui";
-          } else if (app.transport === "ws") {
-            $("ws-url-input").value = "ws://192.168.4.1/ws";
-          }
         });
 
         $("connect-btn").addEventListener("click", () => {
-          if (app.transport === "ble") {
-            connectBle().catch((e) => { setConnUi(false, "未连接"); log("err", e.message); toast(e.message); });
-          } else {
-            connectWs();
-          }
+          if (app.transport === "ws") connectWs();
+          else connectBle().catch((e) => { setConnUi(false, "未连接"); log("err", e.message); toast(e.message); });
         });
 
         $("disconnect-btn").addEventListener("click", disconnect);
-        $("estop-btn").addEventListener("click", () => {
-          sendText("S\r\n", app.transport === "hub" ? "ALL" : undefined);
-          toast(app.transport === "hub" ? "已触发全体急停" : "已触发急停");
-        });
-
-        /* 车队批量控制按钮 */
-        function getSelectedList() {
-          const ids = Array.from(app.selectedCars);
-          if (ids.length === 0) toast("请先勾选至少一台在线小车");
-          return ids;
-        }
-        $("btn-fleet-all").addEventListener("click", () => {
-          app.selectedCars = new Set(app.fleetCars.filter((c) => c.online).map((c) => c.id));
-          renderFleetGrid();
-          updateFocusPill();
-        });
-        $("btn-fleet-none").addEventListener("click", () => {
-          app.selectedCars.clear();
-          renderFleetGrid();
-          updateFocusPill();
-        });
-        $("batch-joy-chk").addEventListener("change", updateFocusPill);
-        $("btn-batch-track").addEventListener("click", () => {
-          const ids = getSelectedList();
-          if (ids.length) { sendText("MODE,2\r\n", ids); toast(`已令 ${ids.length} 台小车自动巡线`); }
-        });
-        $("btn-batch-idle").addEventListener("click", () => {
-          const ids = getSelectedList();
-          if (ids.length) { sendText("MODE,0\r\n", ids); toast(`已令 ${ids.length} 台小车待机`); }
-        });
-        $("btn-batch-stop").addEventListener("click", () => {
-          sendText("S\r\n", "ALL");
-          toast("已向全体在线小车发送急停");
-        });
-        $("btn-batch-stagger").addEventListener("click", () => {
-          const ids = getSelectedList();
-          if (!ids.length) return;
-          const ms = Math.max(100, Math.min(10000, parseInt($("stagger-ms").value, 10) || 800));
-          sendHubObj({ type: "stagger", targets: ids, interval_ms: ms, line: "MODE,2\r\n" });
-          toast(`开始依次发车 (${ids.length}台, 间隔${ms}ms)`);
-        });
-        $("btn-batch-spd").addEventListener("click", () => {
-          const ids = getSelectedList();
-          if (!ids.length) return;
-          const spd = Math.max(0, Math.min(1100, parseInt($("batch-spd").value, 10) || 400));
-          $("batch-spd").value = String(spd);
-          sendText(`SPD,TRK,${spd}\r\n`, ids);
-          toast(`已统一设置 ${ids.length} 台巡线速度 ${spd} mm/s`);
-        });
-
-        /* 单车 ESP32 NVS 车队配网 */
-        async function loadEspFleetCfg() {
-          try {
-            const res = await fetch("/api/fleet");
-            if (!res.ok) throw new Error("非单车 ESP32 页面");
-            const j = await res.json();
-            $("fcfg-id").value = j.car_id || "";
-            $("fcfg-ssid").value = j.sta_ssid || "";
-            $("fcfg-host").value = j.hub_host || "";
-            $("fcfg-port").value = String(j.hub_port || 8080);
-            $("fcfg-en").checked = Boolean(j.enabled);
-            $("fcfg-status").textContent = `车号:${j.car_id} | 路由器IP:${j.sta_ip || "未连"} | 中枢:${j.hub_online ? "已上线" : "未连"}`;
-          } catch (_) {
-            $("fcfg-status").textContent = "仅在直连单车热点 http://192.168.4.1 时支持读取/写入该车入网配置";
-          }
-        }
-        $("btn-fcfg-load").addEventListener("click", loadEspFleetCfg);
-        $("btn-fcfg-save").addEventListener("click", async () => {
-          const body = new URLSearchParams({
-            car_id: $("fcfg-id").value.trim(),
-            sta_ssid: $("fcfg-ssid").value.trim(),
-            sta_pass: $("fcfg-pass").value,
-            hub_host: $("fcfg-host").value.trim(),
-            hub_port: $("fcfg-port").value.trim() || "8080",
-            enabled: $("fcfg-en").checked ? "1" : "0",
-          });
-          try {
-            const res = await fetch("/api/fleet", { method: "POST", body });
-            if (!res.ok) throw new Error("保存失败");
-            toast("入网配置已保存，小车正在连接路由与中枢...");
-            setTimeout(loadEspFleetCfg, 2000);
-          } catch (e) {
-            toast("保存失败：请先连单车热点 http://192.168.4.1");
-          }
-        });
+        $("estop-btn").addEventListener("click", () => { sendText("S\r\n"); toast("已触发急停"); });
 
         $("max-speed").addEventListener("input", (e) => { $("max-speed-val").textContent = `${e.target.value}%`; });
         $("btn-mode-track").addEventListener("click", () => sendText("MODE,2\r\n"));
@@ -2257,16 +1871,11 @@
 
         drawWave();
 
-        /* 根据访问来源自动切默认页并自动连接 */
-        if (isHubHost) {
-          document.querySelector('.tab-btn[data-tab="fleet"]').click();
-          $("fleet-cfg-card").style.display = "none";
+        /* 从 ESP32 热点直接访问时自动连接 WebSocket */
+        if (isHttpHost) {
           connectWs();
-        } else if (isEspAp) {
-          connectWs();
-          loadEspFleetCfg();
         } else {
-          log("sys", "就绪：多车群控请打开电脑 Fleet_Hub 地址；单车请连热点 Reach_Car 访问 http://192.168.4.1 或切 BLE。");
+          log("sys", "就绪：手机/平板请连 Wi-Fi「Reach_Car」访问 http://192.168.4.1；电脑端也可直接切 BLE 连接。");
         }
       })();
     </script>

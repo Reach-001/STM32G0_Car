@@ -56,7 +56,7 @@ typedef struct
     bool     manual_mos;
     uint16_t tel_period_ms;
 
-    /* 链路、Wi-Fi、车队与 BLE 状态 */
+    /* 链路、Wi-Fi 与 BLE 状态 */
     int64_t  stm32_last_rx_us;
     bool     stm32_online;
     bool     ble_connected;
@@ -65,9 +65,6 @@ typedef struct
     uint8_t  wifi_sta_cnt;
     uint8_t  ws_clients;
     uint32_t ws_rx_cnt;
-    bool     fleet_online;
-    char     car_id[20];
-    char     sta_ip[16];
 
     /* 轻提示消息 (来自 STM32 OK/ERR/PONG) */
     uint32_t toast_seq;
