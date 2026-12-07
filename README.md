@@ -17,9 +17,12 @@ STM32G0_Car/
 ├── ESP32_UI/         # ESP32-S3 2.8" 320x240 LVGL 9 中文触控界面 + NimBLE 蓝牙桥接固件
 │   ├── main/         # 显示/触摸驱动、5页清新薄荷绿UI、4bpp中文字库、UART0/BLE双核桥接
 │   └── README.md     # ESP32-S3 硬件引脚、LVGL 依赖拉取与编译烧录说明
-├── reach_car_ble_ui/ # Web Bluetooth 蓝牙遥控上位机网页（直连 Reach_Car FFF0/FFF1/FFF2）
-│   ├── index.html    # 单文件清新薄荷绿遥控与串口日志界面（支持 CSV v1 与 Legacy 模式）
+├── reach_car_ble_ui/ # 全平台多模上位机网页（支持车队中枢群控 + 单车 Wi-Fi + 单车 BLE）
+│   ├── index.html    # 单文件清新薄荷绿界面（车队批量控制 + 摇杆波形 + 红外/舵机校准 + PID调参）
 │   └── README.md     # 上位机使用说明
+├── Fleet_Hub/        # 局域网多车批量控制中控网关（纯 Python 3 标准库，零第三方依赖）
+│   ├── server.py     # 一条命令启动 HTTP + 多车 WebSocket 路由，支持编队发车与全员急停
+│   └── README.md     # 车队组网与批量控制指南
 └── README.md         # 本说明文档
 ```
 
@@ -108,4 +111,12 @@ idf.py -p /dev/cu.usbmodem1101 build flash
 - **电脑 Chrome / Edge 联网模式**：也可直接打开 `reach_car_ble_ui/index.html`（或部署在 Cloudflare Pages 的 HTTPS 地址），切换至 **BLE 蓝牙**直连 `Reach_Car`。
 - 支持：阿克曼摇杆 / `W/A/S/D` 键盘遥控、双轮速度实时波形图、8 路红外校准、舵机三点限位校准、PID/速度在线调参、串口终端日志。
 
-更多串口协议细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)，ESP32 端说明请参阅 [ESP32_UI/README.md](ESP32_UI/README.md)，上位机说明请参阅 [reach_car_ble_ui/README.md](reach_car_ble_ui/README.md)。
+### 多车批量控制（`Fleet_Hub` 局域网车队中枢）
+1. 电脑与所有小车连接同一个 Wi-Fi 路由器（或手机热点），电脑运行零依赖网关：
+   ```bash
+   python3 Fleet_Hub/server.py
+   ```
+2. 首次给每台小车配网：手机/电脑连小车自身热点 `Reach_Car`（密码 `12345678`），打开 `http://192.168.4.1` → `配网/终端` → 填入车号（如 `CAR_01`）、路由器 Wi-Fi 与中枢电脑 IP，点「保存并重连」存入 ESP32 NVS Flash。
+3. 电脑 / iPad / 手机浏览器打开终端打印的 `http://<本机IP>:8080`，即可看到所有在线车辆，支持 **批量巡线 / 编队依次发车 / 批量待机 / 全体急停 / 批量设巡线速度 / 同步摇杆 / 聚焦单车波形调参**。
+
+更多细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)、[ESP32_UI/README.md](ESP32_UI/README.md)、[Fleet_Hub/README.md](Fleet_Hub/README.md) 与 [reach_car_ble_ui/README.md](reach_car_ble_ui/README.md)。

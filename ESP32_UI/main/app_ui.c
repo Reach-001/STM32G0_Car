@@ -1267,9 +1267,17 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
         lv_obj_set_style_bg_color(s_stm_dot, st.stm32_online ? C_MINT : C_MUTED, 0);
     }
 
-    if (!s_cache_valid || st.ble_connected != s_ui_cache.ble_connected || st.ws_clients != s_ui_cache.ws_clients)
+    if (!s_cache_valid ||
+        st.ble_connected != s_ui_cache.ble_connected ||
+        st.ws_clients != s_ui_cache.ws_clients ||
+        st.fleet_online != s_ui_cache.fleet_online)
     {
-        if (st.ws_clients > 0)
+        if (st.fleet_online)
+        {
+            lv_label_set_text(s_ble_lbl, LV_SYMBOL_WIFI " 车队");
+            lv_obj_set_style_text_color(s_ble_lbl, C_MINT, 0);
+        }
+        else if (st.ws_clients > 0)
         {
             lv_label_set_text(s_ble_lbl, LV_SYMBOL_WIFI " 网页");
             lv_obj_set_style_text_color(s_ble_lbl, C_MINT, 0);
@@ -1487,13 +1495,28 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     }
     else if (s_active_page == 4)
     {
-        if (!s_cache_valid || st.wifi_sta_cnt != s_ui_cache.wifi_sta_cnt)
+        if (!s_cache_valid ||
+            st.wifi_sta_cnt != s_ui_cache.wifi_sta_cnt ||
+            st.fleet_online != s_ui_cache.fleet_online ||
+            strcmp(st.sta_ip, s_ui_cache.sta_ip) != 0 ||
+            strcmp(st.car_id, s_ui_cache.car_id) != 0)
         {
-            char buf[52];
-            snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " 热点:Reach_Car  192.168.4.1 (%u连)",
-                     (unsigned)st.wifi_sta_cnt);
+            char buf[68];
+            if (st.sta_ip[0] != '\0')
+            {
+                snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " %s  %s (%s)",
+                         st.car_id[0] ? st.car_id : "CAR",
+                         st.sta_ip,
+                         st.fleet_online ? "车队在线" : "未连中枢");
+            }
+            else
+            {
+                snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " 热点:Reach_Car  192.168.4.1 (%u连)",
+                         (unsigned)st.wifi_sta_cnt);
+            }
             lv_label_set_text(s_sys_ble_lbl, buf);
-            lv_obj_set_style_text_color(s_sys_ble_lbl, (st.wifi_sta_cnt > 0) ? C_MINT_DARK : C_TEXT, 0);
+            lv_obj_set_style_text_color(s_sys_ble_lbl,
+                                        (st.fleet_online || st.wifi_sta_cnt > 0) ? C_MINT_DARK : C_TEXT, 0);
         }
         if (!s_cache_valid ||
             st.ble_connected != s_ui_cache.ble_connected ||

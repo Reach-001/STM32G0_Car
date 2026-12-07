@@ -6,6 +6,7 @@
 #include "app_uart_stm32.h"
 #include "app_ble_bridge.h"
 #include "app_car_state.h"
+#include "app_fleet_client.h"
 #include "app_web_server.h"
 #include "board_pins.h"
 #include "driver/uart.h"
@@ -351,8 +352,9 @@ static void uart_stm32_task(void *arg)
                     char fwd[168];
                     snprintf(fwd, sizeof(fwd), "%s\r\n", line);
 
-                    /* Wi-Fi WebSocket 带宽充裕：全速转发全部遥测与应答帧，波形和循迹条丝滑实时 */
+                    /* Wi-Fi 本地 WebSocket & 局域网车队中枢：全速转发全部遥测与应答帧 */
                     app_web_server_broadcast_text(fwd);
+                    app_fleet_client_send_text(fwd);
 
                     /* BLE 侧：配置/校准帧实时透传，高频 STAT/TRK 节流至 2Hz 防拥塞 */
                     if (strncmp(line, "STAT,", 5) == 0)

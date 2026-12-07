@@ -7,6 +7,7 @@ idf_component_register(
         "app_uart_stm32.c"
         "app_ble_bridge.c"
         "app_web_server.c"
+        "app_fleet_client.c"
         "app_ui.c"
         "ui_font_cn.c"
     INCLUDE_DIRS "."
