@@ -24,8 +24,8 @@
 #define LCD_PIN_DC                  GPIO_NUM_46
 #define LCD_PIN_BL                  GPIO_NUM_45
 
-/* 双 DMA 渲染条带高度 (内部 SRAM: 320 * 40 * 2 * 2 = 51.2 KB) */
-#define LCD_LVGL_BUF_LINES          40
+/* 双 DMA 渲染条带高度 (内部 SRAM: 320 * 24 * 2 * 2 = 30.7 KB，与 Wi-Fi+BLE 共存充裕) */
+#define LCD_LVGL_BUF_LINES          24
 
 /* 电容触摸 FT6336G (I2C0 400kHz) */
 #define TOUCH_I2C_PORT              0
