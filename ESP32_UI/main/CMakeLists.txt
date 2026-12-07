@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "bsp_display.c"
+        "bsp_touch.c"
+        "app_car_state.c"
+        "app_uart_stm32.c"
+        "app_ble_bridge.c"
+        "app_ui.c"
+        "ui_font_cn.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        esp_lcd
+        esp_driver_spi
+        esp_driver_i2c
+        esp_driver_gpio
+        esp_driver_ledc
+        esp_driver_uart
+        esp_timer
+        nvs_flash
+        bt
+        lvgl
+)

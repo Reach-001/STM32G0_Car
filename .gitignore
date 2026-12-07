@@ -1,0 +1,26 @@
+# macOS & IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Build outputs
+build/
+**/build/
+cmake-build-*/
+**/cmake-build-*/
+*.elf
+*.hex
+*.bin
+*.map
+*.o
+*.d
+
+# CubeMX backups
+**/Core/Inc/Backup/
+**/Core/Src/Backup/
+
+# ESP-IDF generated & vendored third-party LVGL (see README.md for 1-line clone)
+ESP32_UI/sdkconfig.old
+ESP32_UI/managed_components/
+ESP32_UI/components/lvgl/
