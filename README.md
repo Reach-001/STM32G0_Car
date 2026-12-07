@@ -47,7 +47,7 @@ STM32G0_Car/
 | 显示屏 | `ILI9341V` 2.8" IPS (320×240 横屏) | SPI2 40 MHz DMA + `GPIO45` 背光 PWM | 双行缓冲内部 SRAM，Core 1 独占 60 FPS 渲染 |
 | 电容触摸 | `FT6336G` (I2C) | `SDA=16, SCL=15, INT=17, RST=18` | 已按实测有效量程 `raw_x ∈ [0..220]` 线性校准 |
 | STM32 通信 | `P2` 排针 `UART0` | `TX=GPIO43, RX=GPIO44` | 交叉连接 STM32 `PB11/PB10`，USB 仅作下载/日志口 |
-| 蓝牙遥控 | NimBLE GATT (`Reach_Car`) | Service `0xFFF0`, Notify `0xFFF1`, Write `0xFFF2` | 直连 `reach_car_ble_ui`，断连自动下发 `S\r\n` 急停 |
+| 无线通信 | Wi-Fi SoftAP + NimBLE 双模共存 | 热点 `Reach_Car` (密码 `12345678`) / BLE `FFF0/FFF1/FFF2` | 手机/iPad/电脑连热点访问 `http://192.168.4.1` 走 WebSocket；电脑 Chrome 也可直连 BLE |
 
 ---
 
@@ -103,7 +103,9 @@ cd ESP32_UI
 idf.py -p /dev/cu.usbmodem1101 build flash
 ```
 
-### Web Bluetooth 蓝牙上位机（`reach_car_ble_ui`）
-在支持 Web Bluetooth 的浏览器（Chrome / Edge）中打开 `reach_car_ble_ui/index.html`（或通过本地静态服务 `python3 -m http.server -d reach_car_ble_ui 8080` 访问），搜索并连接 `Reach_Car` 即可进行摇杆遥控与实时日志调试。
+### 全平台网页上位机（`reach_car_ble_ui` — Wi-Fi & BLE 双模）
+- **手机 / iPad / 平板 / 电脑（100% 全平台零安装）**：连接小车 Wi-Fi 热点 **`Reach_Car`**（密码 **`12345678`**），任意浏览器打开 **`http://192.168.4.1`** 自动建立 WebSocket 实时连接（内置在 ESP32 Flash 中，断网赛场也能秒开）。
+- **电脑 Chrome / Edge 联网模式**：也可直接打开 `reach_car_ble_ui/index.html`（或部署在 Cloudflare Pages 的 HTTPS 地址），切换至 **BLE 蓝牙**直连 `Reach_Car`。
+- 支持：阿克曼摇杆 / `W/A/S/D` 键盘遥控、双轮速度实时波形图、8 路红外校准、舵机三点限位校准、PID/速度在线调参、串口终端日志。
 
-更多串口协议细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)，ESP32 端说明请参阅 [ESP32_UI/README.md](ESP32_UI/README.md)，蓝牙网页端说明请参阅 [reach_car_ble_ui/README.md](reach_car_ble_ui/README.md)。
+更多串口协议细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)，ESP32 端说明请参阅 [ESP32_UI/README.md](ESP32_UI/README.md)，上位机说明请参阅 [reach_car_ble_ui/README.md](reach_car_ble_ui/README.md)。

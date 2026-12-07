@@ -117,12 +117,17 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
             app_car_state_lock();
-            app_car_state_mut_locked()->ble_connected = false;
+            car_state_t *st = app_car_state_mut_locked();
+            st->ble_connected = false;
+            bool has_ws = (st->ws_clients > 0);
             app_car_state_unlock();
 
-            /* 安全保护：网页蓝牙断开瞬间立即刹停小车 */
-            app_uart_stm32_send_fmt("S\r\n");
-            app_car_state_set_toast("蓝牙断开已急停");
+            if (!has_ws)
+            {
+                /* 安全保护：无网页接管且蓝牙断开瞬间立即刹停小车 */
+                app_uart_stm32_send_fmt("S\r\n");
+                app_car_state_set_toast("蓝牙断开已急停");
+            }
             ble_advertise();
             break;
 

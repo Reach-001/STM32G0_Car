@@ -1161,14 +1161,14 @@ static void build_page_sys(lv_obj_t *page)
     lv_obj_t *ble_card = create_card(page, 6, 4, 308, 66);
 
     s_sys_ble_lbl = lv_label_create(ble_card);
-    lv_label_set_text(s_sys_ble_lbl, LV_SYMBOL_BLUETOOTH " Reach_Car: 广播中");
+    lv_label_set_text(s_sys_ble_lbl, LV_SYMBOL_WIFI " 热点: Reach_Car (192.168.4.1)");
     lv_obj_set_pos(s_sys_ble_lbl, 10, 7);
-    lv_obj_set_style_text_font(s_sys_ble_lbl, &ui_font_cn_14, 0);
+    lv_obj_set_style_text_font(s_sys_ble_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_sys_ble_lbl, C_TEXT, 0);
 
     s_sys_pkt_lbl = lv_label_create(ble_card);
-    lv_label_set_text(s_sys_pkt_lbl, "蓝牙收包: 0   发包: 0");
-    lv_obj_set_pos(s_sys_pkt_lbl, 10, 29);
+    lv_label_set_text(s_sys_pkt_lbl, "网页:0在线   蓝牙:广播中");
+    lv_obj_set_pos(s_sys_pkt_lbl, 10, 27);
     lv_obj_set_style_text_font(s_sys_pkt_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_sys_pkt_lbl, C_MUTED, 0);
 
@@ -1267,9 +1267,23 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
         lv_obj_set_style_bg_color(s_stm_dot, st.stm32_online ? C_MINT : C_MUTED, 0);
     }
 
-    if (!s_cache_valid || st.ble_connected != s_ui_cache.ble_connected)
+    if (!s_cache_valid || st.ble_connected != s_ui_cache.ble_connected || st.ws_clients != s_ui_cache.ws_clients)
     {
-        lv_obj_set_style_text_color(s_ble_lbl, st.ble_connected ? C_BLUE : C_MUTED, 0);
+        if (st.ws_clients > 0)
+        {
+            lv_label_set_text(s_ble_lbl, LV_SYMBOL_WIFI " 网页");
+            lv_obj_set_style_text_color(s_ble_lbl, C_MINT, 0);
+        }
+        else if (st.ble_connected)
+        {
+            lv_label_set_text(s_ble_lbl, LV_SYMBOL_BLUETOOTH " 蓝牙");
+            lv_obj_set_style_text_color(s_ble_lbl, C_BLUE, 0);
+        }
+        else
+        {
+            lv_label_set_text(s_ble_lbl, LV_SYMBOL_WIFI " 无线");
+            lv_obj_set_style_text_color(s_ble_lbl, C_MUTED, 0);
+        }
     }
 
     bool bat_changed = !s_cache_valid ||
@@ -1473,18 +1487,22 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     }
     else if (s_active_page == 4)
     {
-        if (!s_cache_valid || st.ble_connected != s_ui_cache.ble_connected)
+        if (!s_cache_valid || st.wifi_sta_cnt != s_ui_cache.wifi_sta_cnt)
         {
-            lv_label_set_text(s_sys_ble_lbl,
-                              st.ble_connected ? LV_SYMBOL_BLUETOOTH " Reach_Car: 已连接"
-                                               : LV_SYMBOL_BLUETOOTH " Reach_Car: 广播中");
-            lv_obj_set_style_text_color(s_sys_ble_lbl, st.ble_connected ? C_BLUE : C_TEXT, 0);
+            char buf[52];
+            snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " 热点:Reach_Car  192.168.4.1 (%u连)",
+                     (unsigned)st.wifi_sta_cnt);
+            lv_label_set_text(s_sys_ble_lbl, buf);
+            lv_obj_set_style_text_color(s_sys_ble_lbl, (st.wifi_sta_cnt > 0) ? C_MINT_DARK : C_TEXT, 0);
         }
-        if (!s_cache_valid || st.ble_rx_cnt != s_ui_cache.ble_rx_cnt || st.ble_tx_cnt != s_ui_cache.ble_tx_cnt)
+        if (!s_cache_valid ||
+            st.ble_connected != s_ui_cache.ble_connected ||
+            st.ws_clients != s_ui_cache.ws_clients)
         {
-            char buf[48];
-            snprintf(buf, sizeof(buf), "蓝牙收包: %lu   发包: %lu",
-                     (unsigned long)st.ble_rx_cnt, (unsigned long)st.ble_tx_cnt);
+            char buf[56];
+            snprintf(buf, sizeof(buf), "网页:%u在线   蓝牙:%s   密码:12345678",
+                     (unsigned)st.ws_clients,
+                     st.ble_connected ? "已连" : "广播");
             lv_label_set_text(s_sys_pkt_lbl, buf);
         }
         if (!s_cache_valid || st.bat_mv != s_ui_cache.bat_mv || st.bat_pct != s_ui_cache.bat_pct)

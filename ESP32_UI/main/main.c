@@ -7,6 +7,7 @@
 #include "app_car_state.h"
 #include "app_uart_stm32.h"
 #include "app_ui.h"
+#include "app_web_server.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 
@@ -21,10 +22,11 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
-    ESP_LOGI(TAG, "Starting Reach_Car ESP32-S3 UI + BLE Bridge");
+    ESP_LOGI(TAG, "Starting Reach_Car ESP32-S3 UI + Wi-Fi/WS + BLE Bridge");
 
     app_car_state_init();
     app_uart_stm32_init();  /* Core 0: P2 UART0 <-> STM32 USART3 */
+    app_web_server_init();  /* Core 0: Wi-Fi SoftAP Reach_Car + HTTP/WS @ 192.168.4.1 */
     app_ble_bridge_init();  /* Core 0: NimBLE Reach_Car (FFF0/FFF1/FFF2) */
     app_ui_start();         /* Core 1: 40MHz SPI DMA + LVGL 9 60FPS UI */
 }

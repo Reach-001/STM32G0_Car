@@ -6,9 +6,12 @@ idf_component_register(
         "app_car_state.c"
         "app_uart_stm32.c"
         "app_ble_bridge.c"
+        "app_web_server.c"
         "app_ui.c"
         "ui_font_cn.c"
     INCLUDE_DIRS "."
+    EMBED_FILES
+        "web_ui.html.gz"
     REQUIRES
         esp_lcd
         esp_driver_spi
@@ -19,5 +22,9 @@ idf_component_register(
         esp_timer
         nvs_flash
         bt
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
         lvgl
 )

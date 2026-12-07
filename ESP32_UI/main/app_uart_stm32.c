@@ -6,6 +6,7 @@
 #include "app_uart_stm32.h"
 #include "app_ble_bridge.h"
 #include "app_car_state.h"
+#include "app_web_server.h"
 #include "board_pins.h"
 #include "driver/uart.h"
 #include "esp_log.h"
@@ -332,6 +333,7 @@ static void uart_stm32_task(void *arg)
     app_uart_stm32_send_fmt("GET,STAT\r\n");
 
     int64_t last_ble_stat_us = 0;
+    int64_t last_ble_trk_us = 0;
 
     while (1)
     {
@@ -346,17 +348,36 @@ static void uart_stm32_task(void *arg)
                     line[line_len] = '\0';
                     parse_stm32_line(line);
 
-                    /* 若 BLE 已连接，按 2Hz 节流转发 STAT 到网页日志，避免 BLE 通知拥塞 */
+                    char fwd[168];
+                    snprintf(fwd, sizeof(fwd), "%s\r\n", line);
+
+                    /* Wi-Fi WebSocket 带宽充裕：全速转发全部遥测与应答帧，波形和循迹条丝滑实时 */
+                    app_web_server_broadcast_text(fwd);
+
+                    /* BLE 侧：配置/校准帧实时透传，高频 STAT/TRK 节流至 2Hz 防拥塞 */
                     if (strncmp(line, "STAT,", 5) == 0)
                     {
                         int64_t now = esp_timer_get_time();
                         if ((now - last_ble_stat_us) >= 500000LL)
                         {
                             last_ble_stat_us = now;
-                            char fwd[168];
-                            snprintf(fwd, sizeof(fwd), "%s\r\n", line);
                             app_ble_bridge_notify_text(fwd);
                         }
+                    }
+                    else if (strncmp(line, "TRK,", 4) == 0)
+                    {
+                        int64_t now = esp_timer_get_time();
+                        if ((now - last_ble_trk_us) >= 500000LL)
+                        {
+                            last_ble_trk_us = now;
+                            app_ble_bridge_notify_text(fwd);
+                        }
+                    }
+                    else if (strncmp(line, "ENV,", 4) == 0 ||
+                             strncmp(line, "SRV,", 4) == 0 ||
+                             strncmp(line, "PARAM,", 6) == 0)
+                    {
+                        app_ble_bridge_notify_text(fwd);
                     }
                     line_len = 0;
                 }

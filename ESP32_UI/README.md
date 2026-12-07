@@ -6,7 +6,8 @@
 
 - **Core 0**：
   - `app_uart_stm32.c`：`UART0`（`P2` 排针 `TX=GPIO43, RX=GPIO44`, `115200 8N1`）收发 STM32 遥测与控制指令。
-  - `app_ble_bridge.c`：NimBLE GATT 外设（广播名 `Reach_Car`，Service `0xFFF0`，Notify `0xFFF1`，Write `0xFFF2`），透传兼容 `reach_car_ble_ui`，断连自动发 `S\r\n` 急停。
+  - `app_web_server.c`：Wi-Fi SoftAP 热点（SSID `Reach_Car`，密码 `12345678`，`http://192.168.4.1`）+ 内置 Gzip 压缩单页（`web_ui.html.gz`）+ `/ws` WebSocket 全速双向透传，全平台手机/iPad/电脑浏览器直连。
+  - `app_ble_bridge.c`：NimBLE GATT 外设（广播名 `Reach_Car`，Service `0xFFF0`，Notify `0xFFF1`，Write `0xFFF2`），与 Wi-Fi 射频共存；所有无线客户端断开自动发 `S\r\n` 急停。
 - **Core 1**：
   - `app_ui.c`：独占 LVGL 9 渲染任务（40 MHz SPI2 DMA + 双 `320×40` 内部 SRAM 行缓冲），5 个页面启动预建 + 50 ms 脏检查刷新。
   - `ui_font_cn.c`：4-bit 抗锯齿中文子集字库（12/14/16 px，STHeiti Medium 生成，自动回退 Montserrat）。
