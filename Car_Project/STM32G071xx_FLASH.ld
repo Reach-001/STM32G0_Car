@@ -56,7 +56,8 @@ ENTRY(Reset_Handler)
 MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 36K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 128K
+/* 保留最后 2KB (Page 63, 0x0801F800) 给 bsp_flash_param 掉电参数存储 */
+FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 126K
 }
 
 /* Highest address of the user mode stack */

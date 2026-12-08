@@ -26,3 +26,7 @@ cmake-build-*/
 ESP32_UI/sdkconfig.old
 ESP32_UI/managed_components/
 ESP32_UI/components/lvgl/
+
+# Local browser review artifacts
+/.playwright-cli/
+/output/

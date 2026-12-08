@@ -12,6 +12,11 @@
 typedef struct
 {
     /* STAT 实时遥测 */
+    bool     estop_locked;
+    bool     safety_known;
+    uint8_t  cal_state;
+    uint8_t  stop_reason;
+    int64_t  stat_last_rx_us;
     uint8_t  mode;                  /* 0=IDLE, 1=REMOTE, 2=TRACK, 3=BRAKING */
     uint16_t bat_mv;
     uint8_t  bat_pct;
@@ -34,6 +39,7 @@ typedef struct
 
     /* 自动校准状态与白底/黑底采样记录 */
     bool     env_cal_active;
+    int64_t  env_cal_start_us;
     bool     cal_white_ok;
     uint8_t  cal_white_val;
     bool     cal_black_ok;
@@ -68,7 +74,7 @@ typedef struct
 
     /* 轻提示消息 (来自 STM32 OK/ERR/PONG) */
     uint32_t toast_seq;
-    char     toast_msg[32];
+    char     toast_msg[128];
 } car_state_t;
 
 void app_car_state_init(void);

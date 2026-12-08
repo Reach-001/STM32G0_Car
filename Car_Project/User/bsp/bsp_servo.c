@@ -65,9 +65,13 @@ void bsp_servo_set_ratio(int16_t pct)
         us = (int32_t)s_center_us + (diff * (int32_t)pct) / 100;
     }
 
-    /* 严格限幅在标定的左右限位之间，防止机械顶死 */
-    int32_t lo = (s_left_us < s_right_us) ? (int32_t)s_left_us : (int32_t)s_right_us;
-    int32_t hi = (s_left_us > s_right_us) ? (int32_t)s_left_us : (int32_t)s_right_us;
+    /* 限幅在左/中/右三点包络区间内，既防机械顶死，又避免误标定导致回中位偏离 */
+    int32_t lo = (int32_t)s_center_us;
+    int32_t hi = (int32_t)s_center_us;
+    if ((int32_t)s_left_us  < lo) lo = (int32_t)s_left_us;
+    if ((int32_t)s_right_us < lo) lo = (int32_t)s_right_us;
+    if ((int32_t)s_left_us  > hi) hi = (int32_t)s_left_us;
+    if ((int32_t)s_right_us > hi) hi = (int32_t)s_right_us;
     if (us < lo) us = lo;
     if (us > hi) us = hi;
 
@@ -100,7 +104,22 @@ int16_t bsp_servo_get_ratio_pct(void)
     }
 
     int32_t pct = 0;
-    if ((d_cur > 0 && d_left > 0) || (d_cur < 0 && d_left < 0))
+    /* 若左右限位误标在中位同侧，按更接近目标限位的一侧估算，避免方向反转 */
+    bool same_side = ((d_left > 0 && d_right > 0) || (d_left < 0 && d_right < 0));
+    if (same_side)
+    {
+        int32_t dist_l = (s_pulse_us > s_left_us)  ? (int32_t)(s_pulse_us - s_left_us)  : (int32_t)(s_left_us - s_pulse_us);
+        int32_t dist_r = (s_pulse_us > s_right_us) ? (int32_t)(s_pulse_us - s_right_us) : (int32_t)(s_right_us - s_pulse_us);
+        if (dist_l <= dist_r)
+        {
+            pct = -(d_cur * 100) / d_left;
+        }
+        else
+        {
+            pct = (d_cur * 100) / d_right;
+        }
+    }
+    else if ((d_cur > 0 && d_left > 0) || (d_cur < 0 && d_left < 0))
     {
         pct = -(d_cur * 100) / d_left;
     }

@@ -111,6 +111,8 @@ static lv_obj_t *s_tune_tab_btns[4] = {NULL};
 static lv_obj_t *s_tune_tab_lbls[4] = {NULL};
 static lv_obj_t *s_tune_row_name[3] = {NULL};
 static lv_obj_t *s_tune_row_val[3] = {NULL};
+static lv_obj_t *s_tune_row_minus[3] = {NULL};
+static lv_obj_t *s_tune_row_plus[3] = {NULL};
 
 /* Page 3: 系统 */
 static lv_obj_t *s_sys_ble_lbl = NULL;
@@ -186,7 +188,54 @@ static void show_toast(const char *msg)
 {
     lv_label_set_text(s_toast_lbl, msg);
     lv_obj_remove_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
-    s_toast_hide_us = esp_timer_get_time() + 1800000LL;
+    s_toast_hide_us = esp_timer_get_time() + 3500000LL;
+    lv_obj_move_foreground(s_toast_box);
+}
+
+static lv_obj_t *s_confirm_box;
+static bool ui_stationary(void)
+{
+    car_state_t st;
+    app_car_state_snapshot(&st);
+    if (!st.stm32_online || st.stat_last_rx_us == 0 ||
+        esp_timer_get_time() - st.stat_last_rx_us > 2500000LL)
+    {
+        show_toast("主控未连接，请检查供电与串口");
+        return false;
+    }
+    if (st.mode != 0 || st.cal_state != 0 || st.vl_mms <= -25 || st.vl_mms >= 25 ||
+        st.vr_mms <= -25 || st.vr_mms >= 25)
+    {
+        show_toast("请先停车或等待校准完成");
+        return false;
+    }
+    return true;
+}
+
+static void confirm_cb(lv_event_t *e)
+{
+    int action = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_delete(s_confirm_box);
+    s_confirm_box = NULL;
+    if (action && ui_stationary())
+        app_uart_stm32_send_fmt(action == 1 ? "RESET,PARAM\r\n" : "ARM\r\n");
+}
+
+static void confirm_action(int action)
+{
+    if (s_confirm_box || !ui_stationary()) return;
+    s_confirm_box = create_card(lv_screen_active(), 6, 32, 308, 166);
+    lv_obj_t *label = lv_label_create(s_confirm_box);
+    lv_obj_set_pos(label, 10, 12);
+    lv_obj_set_width(label, 288);
+    lv_obj_set_style_text_font(label, &ui_font_cn_14, 0);
+    lv_label_set_text(label, action == 1 ?
+        "恢复速度与PID？\n保留红外与舵机校准。\n恢复后需保存才会断电保留。" :
+        "解除急停？\n车辆保持停止。\n需要重新操作才会启动。" );
+    create_btn(s_confirm_box, 10, 115, 138, 36, C_MINT_SOFT, C_TEXT,
+               "取消", &ui_font_cn_14, confirm_cb, (void *)(intptr_t)0, NULL);
+    create_btn(s_confirm_box, 158, 115, 138, 36, C_MINT, lv_color_white(),
+               "确认", &ui_font_cn_14, confirm_cb, (void *)(intptr_t)action, NULL);
 }
 
 /* ----------------- 页面切换与红外自动电源管理 ----------------- */
@@ -248,13 +297,8 @@ static void select_page(uint8_t idx)
     }
     else if (was_ir_view)
     {
-        /* 离开循迹/校准页时若未在自动巡线，则自动熄灭红外补光省电 */
-        car_state_t st;
-        app_car_state_snapshot(&st);
-        if (st.mode != 2)
-        {
-            app_uart_stm32_send_fmt("MOS,0\r\n");
-        }
+        /* 离开循迹/校准页时清除手动红外校准开关（巡线模式下 STM32 仍会保持红外常亮，停机后自动熄灭） */
+        app_uart_stm32_send_fmt("MOS,0\r\n");
     }
 
     if (idx == 2)
@@ -280,11 +324,23 @@ static void home_mode_cb(lv_event_t *e)
     int mode = (int)(intptr_t)lv_event_get_user_data(e);
     if (mode == -1)
     {
+        if (s_confirm_box) { lv_obj_delete(s_confirm_box); s_confirm_box = NULL; }
         app_uart_stm32_send_fmt("S\r\n");
-        show_toast("急停刹车");
+        show_toast("已发送急停请求");
+    }
+    else if (mode == -2)
+    {
+        confirm_action(2);
     }
     else
     {
+        car_state_t st;
+        app_car_state_snapshot(&st);
+        if (mode != 0 && (!st.stm32_online || !st.safety_known || st.estop_locked || st.cal_state != 0))
+        {
+            show_toast("请检查主控并解除急停");
+            return;
+        }
         app_uart_stm32_send_fmt("MODE,%d\r\n", mode);
     }
 }
@@ -317,11 +373,14 @@ static void cal_back_cb(lv_event_t *e)
 static void cal_action_cb(lv_event_t *e)
 {
     int act = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!ui_stationary()) return;
     if (act == 0)
     {
         /* 自动关灯采环境均值并扣除 */
         app_car_state_lock();
-        app_car_state_mut_locked()->env_cal_active = true;
+        car_state_t *st = app_car_state_mut_locked();
+        st->env_cal_active = true;
+        st->env_cal_start_us = esp_timer_get_time();
         app_car_state_unlock();
         app_uart_stm32_send_fmt("CAL,ENV\r\n");
         show_toast("自动采环境中...");
@@ -422,6 +481,7 @@ static inline int srv_us_to_pos(int us)
 
 static void apply_servo_pulse(int us, bool force_send)
 {
+    if (!ui_stationary()) return;
     if (us < 500)  us = 500;
     if (us > 2500) us = 2500;
 
@@ -474,12 +534,14 @@ static void srv_step_cb(lv_event_t *e)
 static void srv_cal_cb(lv_event_t *e)
 {
     char which = (char)(intptr_t)lv_event_get_user_data(e);
+    if (!ui_stationary()) return;
     app_uart_stm32_send_fmt("SRV,CAL,%c\r\n", which);
 }
 
 static void srv_test_cb(lv_event_t *e)
 {
     int ang = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!ui_stationary()) return;
     if (ang == 999)
     {
         app_uart_stm32_send_fmt("SAVE\r\n");
@@ -494,7 +556,7 @@ static void srv_test_cb(lv_event_t *e)
 static void refresh_tune_labels(const car_state_t *st)
 {
     static const char *names[4][3] = {
-        { "巡线速度", "遥控上限", "转向差速" },
+        { "巡线速度", "遥控上限", "" },
         { "左轮 Kp",  "左轮 Ki",  "左轮 Kd"  },
         { "右轮 Kp",  "右轮 Ki",  "右轮 Kd"  },
         { "转向 Kp",  "转向 Ki",  "转向 Kd"  },
@@ -503,10 +565,22 @@ static void refresh_tune_labels(const car_state_t *st)
 
     for (int i = 0; i < 3; i++)
     {
+        bool hide_row = (s_tune_tab == 0 && i == 2);
+        lv_obj_t *row_objs[4] = {
+            s_tune_row_name[i], s_tune_row_minus[i], s_tune_row_val[i], s_tune_row_plus[i]
+        };
+        for (int k = 0; k < 4; k++)
+        {
+            if (row_objs[k] == NULL) continue;
+            if (hide_row) lv_obj_add_flag(row_objs[k], LV_OBJ_FLAG_HIDDEN);
+            else          lv_obj_remove_flag(row_objs[k], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (hide_row) continue;
+
         lv_label_set_text(s_tune_row_name[i], names[s_tune_tab][i]);
         if (s_tune_tab == 0)
         {
-            int val = (i == 0) ? st->track_speed_mms : (i == 1) ? st->remote_max_mms : st->remote_turn_mms;
+            int val = (i == 0) ? st->track_speed_mms : st->remote_max_mms;
             snprintf(vbuf, sizeof(vbuf), "%d mm/s", val);
         }
         else
@@ -539,6 +613,7 @@ static void tune_tab_cb(lv_event_t *e)
 
 static void tune_step_cb(lv_event_t *e)
 {
+    if (!ui_stationary()) return;
     int packed = (int)(intptr_t)lv_event_get_user_data(e);
     int row = packed / 10;
     int dir = (packed % 10 == 1) ? 1 : -1;
@@ -548,14 +623,19 @@ static void tune_step_cb(lv_event_t *e)
 
     if (s_tune_tab == 0)
     {
-        int16_t *field = (row == 0) ? &st->track_speed_mms : (row == 1) ? &st->remote_max_mms : &st->remote_turn_mms;
+        if (row >= 2)
+        {
+            app_car_state_unlock();
+            return;
+        }
+        int16_t *field = (row == 0) ? &st->track_speed_mms : &st->remote_max_mms;
         int v = (int)(*field) + dir * 20;
         int lo = (row == 0) ? 0 : 100;
         if (v < lo) v = lo;
         if (v > 1100) v = 1100;
         *field = (int16_t)v;
 
-        const char *tag = (row == 0) ? "TRK" : (row == 1) ? "REM" : "TRN";
+        const char *tag = (row == 0) ? "TRK" : "REM";
         app_car_state_unlock();
         app_uart_stm32_send_fmt("SPD,%s,%d\r\n", tag, v);
     }
@@ -563,9 +643,13 @@ static void tune_step_cb(lv_event_t *e)
     {
         float *pid = (s_tune_tab == 1) ? st->pid_l : (s_tune_tab == 2) ? st->pid_r : st->pid_s;
         static const float steps[3] = { 0.10f, 0.05f, 0.02f };
+        /* 与 STM32 app_param_sanitize() 上限保持严格一致 */
+        static const float vel_max[3]   = { 50.0f, 20.0f, 20.0f };
+        static const float steer_max[3] = { 50.0f, 10.0f, 30.0f };
+        float hi = (s_tune_tab == 3) ? steer_max[row] : vel_max[row];
         float v = pid[row] + (float)dir * steps[row];
         if (v < 0.0f) v = 0.0f;
-        if (v > 50.0f) v = 50.0f;
+        if (v > hi) v = hi;
         pid[row] = roundf(v * 100.0f) / 100.0f;
 
         float kp = pid[0], ki = pid[1], kd = pid[2];
@@ -598,6 +682,7 @@ static void tune_action_cb(lv_event_t *e)
     }
     else if (act == 2)
     {
+        if (!ui_stationary()) return;
         app_uart_stm32_send_fmt("SAVE\r\n");
     }
 }
@@ -631,7 +716,7 @@ static void sys_action_cb(lv_event_t *e)
     }
     else
     {
-        app_uart_stm32_send_fmt("RESET,PARAM\r\n");
+        confirm_action(1);
     }
 }
 
@@ -740,9 +825,9 @@ static void build_nav_bar(lv_obj_t *scr)
     for (uint8_t i = 0; i < 5; i++)
     {
         s_nav_btns[i] = create_btn(nav,
-                                   5 + i * 63,
+                                   4 + i * 52,
                                    4,
-                                   59,
+                                   48,
                                    28,
                                    C_MINT_SOFT,
                                    C_TEXT,
@@ -752,6 +837,8 @@ static void build_nav_bar(lv_obj_t *scr)
                                    (void *)(uintptr_t)i,
                                    &s_nav_lbls[i]);
     }
+    create_btn(nav, 264, 3, 52, 30, C_RED, lv_color_white(),
+               "急停", &ui_font_cn_14, home_mode_cb, (void *)(intptr_t)-1, NULL);
 }
 
 static void build_page_home(lv_obj_t *page)
@@ -774,6 +861,7 @@ static void build_page_home(lv_obj_t *page)
     s_home_vl_bar = lv_bar_create(vel_card);
     lv_obj_set_pos(s_home_vl_bar, 96, 32);
     lv_obj_set_size(s_home_vl_bar, 90, 10);
+    lv_bar_set_mode(s_home_vl_bar, LV_BAR_MODE_SYMMETRICAL);
     lv_bar_set_range(s_home_vl_bar, -1100, 1100);
     lv_obj_set_style_bg_color(s_home_vl_bar, C_TRACK_BG, 0);
     lv_obj_set_style_bg_color(s_home_vl_bar, C_MINT, LV_PART_INDICATOR);
@@ -787,6 +875,7 @@ static void build_page_home(lv_obj_t *page)
     s_home_vr_bar = lv_bar_create(vel_card);
     lv_obj_set_pos(s_home_vr_bar, 96, 61);
     lv_obj_set_size(s_home_vr_bar, 90, 10);
+    lv_bar_set_mode(s_home_vr_bar, LV_BAR_MODE_SYMMETRICAL);
     lv_bar_set_range(s_home_vr_bar, -1100, 1100);
     lv_obj_set_style_bg_color(s_home_vr_bar, C_TRACK_BG, 0);
     lv_obj_set_style_bg_color(s_home_vr_bar, C_BLUE, LV_PART_INDICATOR);
@@ -819,8 +908,8 @@ static void build_page_home(lv_obj_t *page)
                home_mode_cb, (void *)(intptr_t)2, NULL);
 
     create_btn(page, 208, 60, 106, 42, C_MINT_SOFT, C_TEXT,
-               "待机滑行", &ui_font_cn_14,
-               home_mode_cb, (void *)(intptr_t)0, NULL);
+               "解除急停", &ui_font_cn_14,
+               home_mode_cb, (void *)(intptr_t)-2, NULL);
 
     create_btn(page, 208, 108, 106, 62, C_RED, lv_color_white(),
                LV_SYMBOL_STOP " 急停", &ui_font_cn_16,
@@ -1128,8 +1217,8 @@ static void build_page_tune(lv_obj_t *page)
         lv_obj_set_style_text_font(s_tune_row_name[i], &ui_font_cn_14, 0);
         lv_obj_set_style_text_color(s_tune_row_name[i], C_TEXT, 0);
 
-        create_btn(card, 126, y, 42, 26, C_MINT_SOFT, C_TEXT, "-", &lv_font_montserrat_20,
-                   tune_step_cb, (void *)(intptr_t)(i * 10 + 0), NULL);
+        s_tune_row_minus[i] = create_btn(card, 126, y, 42, 26, C_MINT_SOFT, C_TEXT, "-", &lv_font_montserrat_20,
+                                         tune_step_cb, (void *)(intptr_t)(i * 10 + 0), NULL);
 
         s_tune_row_val[i] = lv_label_create(card);
         lv_label_set_text(s_tune_row_val[i], "0.00");
@@ -1139,8 +1228,8 @@ static void build_page_tune(lv_obj_t *page)
         lv_obj_set_style_text_font(s_tune_row_val[i], &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(s_tune_row_val[i], C_MINT_DARK, 0);
 
-        create_btn(card, 258, y, 42, 26, C_MINT_SOFT, C_TEXT, "+", &lv_font_montserrat_20,
-                   tune_step_cb, (void *)(intptr_t)(i * 10 + 1), NULL);
+        s_tune_row_plus[i] = create_btn(card, 258, y, 42, 26, C_MINT_SOFT, C_TEXT, "+", &lv_font_montserrat_20,
+                                        tune_step_cb, (void *)(intptr_t)(i * 10 + 1), NULL);
     }
 
     create_btn(page, 6, 141, 98, 29, C_MINT_SOFT, C_TEXT,
@@ -1226,7 +1315,7 @@ static void build_page_sys(lv_obj_t *page)
                sys_action_cb, (void *)(intptr_t)0, NULL);
 
     create_btn(page, 166, 140, 148, 30, C_RED_SOFT, C_RED,
-               "恢复默认参数", &ui_font_cn_14,
+               "恢复控制参数", &ui_font_cn_14,
                sys_action_cb, (void *)(intptr_t)1, NULL);
 }
 
@@ -1237,6 +1326,17 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     car_state_t st;
     app_car_state_snapshot(&st);
     s_blink_tick++;
+
+    /* 0. 环境校准超时保护（3 秒未收到 STM32 应答自动复位，防止永久卡在「采环境中...」） */
+    if (st.env_cal_active && st.env_cal_start_us > 0 &&
+        (esp_timer_get_time() - st.env_cal_start_us) >= 3000000LL)
+    {
+        app_car_state_lock();
+        app_car_state_mut_locked()->env_cal_active = false;
+        app_car_state_unlock();
+        st.env_cal_active = false;
+        show_toast("校准未完成");
+    }
 
     /* 1. Toast 提示管理 */
     if (st.toast_seq != s_last_toast_seq)
@@ -1251,11 +1351,11 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     }
 
     /* 2. 顶部状态栏（含右上角小电池图标 + 低压红闪） */
-    if (!s_cache_valid || st.mode != s_ui_cache.mode)
+    if (!s_cache_valid || st.mode != s_ui_cache.mode || st.estop_locked != s_ui_cache.estop_locked || st.stm32_online != s_ui_cache.stm32_online)
     {
         static const char *mode_names[] = { "待机", "遥控", "巡线", "刹车" };
         uint8_t m = (st.mode <= 3) ? st.mode : 0;
-        lv_label_set_text(s_mode_lbl, mode_names[m]);
+        lv_label_set_text(s_mode_lbl, !st.stm32_online ? "离线" : st.estop_locked ? "已锁定" : mode_names[m]);
         lv_color_t bg = (m == 2) ? C_MINT : (m == 1) ? C_BLUE : (m == 3) ? C_RED : C_MINT_SOFT;
         lv_color_t fg = (m == 0) ? C_TEXT : lv_color_white();
         lv_obj_set_style_bg_color(s_mode_pill, bg, 0);
@@ -1319,6 +1419,15 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
         lv_obj_set_style_bg_color(s_bat_nub, frame_col, 0);
         lv_obj_set_style_bg_color(s_bat_fill, fill_col, 0);
         lv_obj_set_style_text_color(s_bat_txt, blink_red ? C_RED : C_TEXT, 0);
+    }
+
+    if (s_active_page == 0 && (!s_cache_valid || st.stop_reason != s_ui_cache.stop_reason ||
+        st.stm32_online != s_ui_cache.stm32_online || st.mode != s_ui_cache.mode))
+    {
+        static const char *reasons[] = { "", "主动停止", "急停锁定", "遥控超时", "丢线停车", "传感器异常" };
+        if (!st.stm32_online) lv_label_set_text(s_home_err_lbl, "主控离线，状态未知");
+        else if (st.mode == 0 || st.mode == 3)
+            lv_label_set_text(s_home_err_lbl, st.stop_reason < 6 ? reasons[st.stop_reason] : "已停止");
     }
 
     /* 3. 仅刷新当前可见页面 */
@@ -1392,7 +1501,7 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
             snprintf(buf, sizeof(buf), "目标 左:%d   右:%d", (int)st.tl_mms, (int)st.tr_mms);
             lv_label_set_text(s_home_tgt_lbl, buf);
         }
-        if (!s_cache_valid || st.track_err != s_ui_cache.track_err || st.track_lost != s_ui_cache.track_lost)
+        if (!s_cache_valid || st.track_err != s_ui_cache.track_err || st.track_lost != s_ui_cache.track_lost || st.mode != s_ui_cache.mode || st.stm32_online != s_ui_cache.stm32_online)
         {
             char buf[36];
             if (st.track_lost)
@@ -1405,7 +1514,7 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
                 snprintf(buf, sizeof(buf), "循迹偏差: %+d", (int)st.track_err);
                 lv_obj_set_style_text_color(s_home_err_lbl, C_TEXT, 0);
             }
-            lv_label_set_text(s_home_err_lbl, buf);
+            if (st.stm32_online && (st.mode == 1 || st.mode == 2)) lv_label_set_text(s_home_err_lbl, buf);
             lv_bar_set_value(s_home_err_bar, st.track_err, LV_ANIM_OFF);
         }
     }
@@ -1583,7 +1692,7 @@ static void ui_task(void *arg)
 
     /* 浮动 Toast 提示条 */
     s_toast_box = lv_obj_create(scr);
-    lv_obj_set_size(s_toast_box, LV_SIZE_CONTENT, 26);
+    lv_obj_set_size(s_toast_box, 300, LV_SIZE_CONTENT);
     lv_obj_align(s_toast_box, LV_ALIGN_TOP_MID, 0, 32);
     lv_obj_set_style_bg_color(s_toast_box, C_TEXT, 0);
     lv_obj_set_style_bg_opa(s_toast_box, LV_OPA_90, 0);
@@ -1596,6 +1705,8 @@ static void ui_task(void *arg)
 
     s_toast_lbl = lv_label_create(s_toast_box);
     lv_label_set_text(s_toast_lbl, "");
+    lv_obj_set_width(s_toast_lbl, 270);
+    lv_obj_set_style_text_align(s_toast_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_toast_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_toast_lbl, lv_color_white(), 0);
     lv_obj_center(s_toast_lbl);

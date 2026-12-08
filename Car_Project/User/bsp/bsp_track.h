@@ -32,8 +32,11 @@ typedef struct
 typedef struct
 {
     bool    env_just_done;
+    bool    env_failed;
     bool    white_just_done;
+    bool    white_failed;
     bool    black_just_done;
+    bool    black_failed;
     uint8_t white_val;
     uint8_t black_val;
     bool    th_just_done;

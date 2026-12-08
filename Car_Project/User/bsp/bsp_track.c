@@ -250,6 +250,9 @@ void bsp_track_set_env_base(const uint8_t env[TRACK_SENSOR_NUM])
 void bsp_track_clear_env_base(void)
 {
     memset(s_data.env_base, 0, TRACK_SENSOR_NUM);
+    /* 环境底噪清零后，清空旧的白底/黑底缓存避免混用 */
+    s_white_valid = false;
+    s_black_valid = false;
 }
 
 void bsp_track_set_ir_active(bool active)
@@ -268,6 +271,7 @@ bool bsp_track_is_ir_active(void)
 
 bool bsp_track_start_env_cal(void)
 {
+    if (s_cal_state != TRACK_CAL_IDLE) return false;
     if (!s_data.ready)
     {
         s_data.ready = track_probe_ads7830(false);
@@ -290,6 +294,7 @@ bool bsp_track_start_env_cal(void)
 
 static bool track_start_surface_cal(bsp_track_cal_state_t target_state)
 {
+    if (s_cal_state != TRACK_CAL_IDLE) return false;
     if (!s_data.ready)
     {
         s_data.ready = track_probe_ads7830(false);
@@ -302,7 +307,8 @@ static bool track_start_surface_cal(bsp_track_cal_state_t target_state)
     memset(s_cal_sum, 0, sizeof(s_cal_sum));
     s_cal_sample_cnt = 0U;
     s_ch_cursor = 0U;
-    s_cal_timer_ms = s_ir_active ? 0U : TRACK_ENV_CAL_SETTLE_MS;
+    /* 检查实际物理 MOS 状态而非 s_ir_active，避免从环境校准(已关灯)切换时跳过稳定期 */
+    s_cal_timer_ms = bsp_mos_is_on() ? 0U : TRACK_ENV_CAL_SETTLE_MS;
     s_ir_active = true;
     bsp_mos_set(true);
     s_cal_state = target_state;
@@ -327,8 +333,10 @@ bsp_track_cal_state_t bsp_track_get_cal_state(void)
 bool bsp_track_pop_cal_event(bsp_track_cal_event_t *out)
 {
     if (out == NULL ||
-        (!s_cal_evt.env_just_done && !s_cal_evt.white_just_done &&
-         !s_cal_evt.black_just_done && !s_cal_evt.th_just_done))
+        (!s_cal_evt.env_just_done && !s_cal_evt.env_failed &&
+         !s_cal_evt.white_just_done && !s_cal_evt.white_failed &&
+         !s_cal_evt.black_just_done && !s_cal_evt.black_failed &&
+         !s_cal_evt.th_just_done))
     {
         return false;
     }
@@ -367,6 +375,7 @@ void bsp_track_step_1ms(void)
         if (!track_read_pair(tmp_frame))
         {
             s_cal_state = TRACK_CAL_IDLE;
+            s_cal_evt.env_failed = true;
             bsp_mos_set(s_ir_active);
             return;
         }
@@ -417,8 +426,14 @@ void bsp_track_step_1ms(void)
     bsp_mos_set(true);
     if (!track_read_pair(s_data.lit))
     {
-        if (s_cal_state != TRACK_CAL_IDLE)
+        if (s_cal_state == TRACK_CAL_WHITE_RUNNING)
         {
+            s_cal_evt.white_failed = true;
+            s_cal_state = TRACK_CAL_IDLE;
+        }
+        else if (s_cal_state == TRACK_CAL_BLACK_RUNNING)
+        {
+            s_cal_evt.black_failed = true;
             s_cal_state = TRACK_CAL_IDLE;
         }
         return;

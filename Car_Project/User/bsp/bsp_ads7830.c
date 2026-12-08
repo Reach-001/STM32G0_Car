@@ -57,6 +57,7 @@ static void sw_i2c_init_pins(void)
 static void sw_i2c_start(void)
 {
     SW_SDA_HIGH();
+    sw_i2c_delay();
     SW_SCL_HIGH();
     sw_i2c_delay();
     SW_SDA_LOW();

@@ -8,6 +8,8 @@
 #include "app_uart_stm32.h"
 #include "board_pins.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -18,11 +20,12 @@
 
 static const char *TAG = "ble_bridge";
 
-static uint8_t  s_own_addr_type = 0;
-static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-static uint16_t s_notify_val_handle = 0;
-static bool     s_notify_enabled = false;
-static char     s_last_notify[64] = "READY\r\n";
+static uint8_t           s_own_addr_type = 0;
+static uint16_t          s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t          s_notify_val_handle = 0;
+static bool              s_notify_enabled = false;
+static char              s_last_notify[64] = "READY\r\n";
+static SemaphoreHandle_t s_ble_mutex = NULL;
 
 static const ble_uuid16_t s_svc_uuid    = BLE_UUID16_INIT(BLE_SVC_UUID16);
 static const ble_uuid16_t s_notify_uuid = BLE_UUID16_INIT(BLE_CHR_NOTIFY_UUID16);
@@ -43,7 +46,13 @@ static int gatt_chr_access_cb(uint16_t conn_handle,
 
     if (uuid16 == BLE_CHR_NOTIFY_UUID16 && ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR)
     {
-        return os_mbuf_append(ctxt->om, s_last_notify, (uint16_t)strlen(s_last_notify)) == 0
+        char copy[sizeof(s_last_notify)];
+        if (s_ble_mutex != NULL) xSemaphoreTake(s_ble_mutex, portMAX_DELAY);
+        strncpy(copy, s_last_notify, sizeof(copy) - 1);
+        copy[sizeof(copy) - 1] = '\0';
+        if (s_ble_mutex != NULL) xSemaphoreGive(s_ble_mutex);
+
+        return os_mbuf_append(ctxt->om, copy, (uint16_t)strlen(copy)) == 0
                    ? 0
                    : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
@@ -98,13 +107,16 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0)
             {
+                if (s_ble_mutex != NULL) xSemaphoreTake(s_ble_mutex, portMAX_DELAY);
                 s_conn_handle = event->connect.conn_handle;
                 s_notify_enabled = false;
+                if (s_ble_mutex != NULL) xSemaphoreGive(s_ble_mutex);
+
                 app_car_state_lock();
                 app_car_state_mut_locked()->ble_connected = true;
                 app_car_state_unlock();
                 app_car_state_set_toast("蓝牙已连接");
-                ESP_LOGI(TAG, "BLE client connected (handle=%u)", s_conn_handle);
+                ESP_LOGI(TAG, "BLE client connected (handle=%u)", event->connect.conn_handle);
             }
             else
             {
@@ -113,20 +125,28 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
             break;
 
         case BLE_GAP_EVENT_DISCONNECT:
-            ESP_LOGI(TAG, "BLE client disconnected -> sending STOP to STM32");
+            ESP_LOGI(TAG, "BLE client disconnected");
+            if (s_ble_mutex != NULL) xSemaphoreTake(s_ble_mutex, portMAX_DELAY);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
+            if (s_ble_mutex != NULL) xSemaphoreGive(s_ble_mutex);
+
             app_car_state_lock();
             car_state_t *st = app_car_state_mut_locked();
             st->ble_connected = false;
             bool has_ws = (st->ws_clients > 0);
+            uint8_t mode = st->mode;
             app_car_state_unlock();
 
-            if (!has_ws)
+            if (!has_ws && mode == 1)
             {
-                /* 安全保护：无网页接管且蓝牙断开瞬间立即刹停小车 */
+                /* 安全保护：遥控模式下无网页接管且蓝牙断开瞬间立即刹停（不打断自动巡线） */
                 app_uart_stm32_send_fmt("S\r\n");
                 app_car_state_set_toast("蓝牙断开已急停");
+            }
+            else
+            {
+                app_car_state_set_toast("蓝牙已断开");
             }
             ble_advertise();
             break;
@@ -134,7 +154,9 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
         case BLE_GAP_EVENT_SUBSCRIBE:
             if (event->subscribe.attr_handle == s_notify_val_handle)
             {
+                if (s_ble_mutex != NULL) xSemaphoreTake(s_ble_mutex, portMAX_DELAY);
                 s_notify_enabled = (event->subscribe.cur_notify != 0);
+                if (s_ble_mutex != NULL) xSemaphoreGive(s_ble_mutex);
             }
             break;
 
@@ -200,6 +222,7 @@ static void nimble_host_task(void *param)
 
 void app_ble_bridge_init(void)
 {
+    s_ble_mutex = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(nimble_port_init());
 
     ble_hs_cfg.sync_cb = ble_on_sync;
@@ -219,10 +242,19 @@ void app_ble_bridge_notify_text(const char *text)
         return;
     }
 
+    uint16_t conn_handle;
+    uint16_t val_handle;
+    bool notify_enabled;
+
+    if (s_ble_mutex != NULL) xSemaphoreTake(s_ble_mutex, portMAX_DELAY);
     strncpy(s_last_notify, text, sizeof(s_last_notify) - 1);
     s_last_notify[sizeof(s_last_notify) - 1] = '\0';
+    conn_handle = s_conn_handle;
+    val_handle = s_notify_val_handle;
+    notify_enabled = s_notify_enabled;
+    if (s_ble_mutex != NULL) xSemaphoreGive(s_ble_mutex);
 
-    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || !s_notify_enabled || s_notify_val_handle == 0)
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE || !notify_enabled || val_handle == 0)
     {
         return;
     }
@@ -233,7 +265,7 @@ void app_ble_bridge_notify_text(const char *text)
         return;
     }
 
-    if (ble_gatts_notify_custom(s_conn_handle, s_notify_val_handle, om) == 0)
+    if (ble_gatts_notify_custom(conn_handle, val_handle, om) == 0)
     {
         app_car_state_lock();
         app_car_state_mut_locked()->ble_tx_cnt++;

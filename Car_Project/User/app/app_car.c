@@ -19,8 +19,11 @@
 
 static app_car_mode_t s_mode = CAR_MODE_IDLE;
 static bool           s_manual_mos = false;
+static bool           s_estop_locked = false;
+static uint8_t        s_stop_reason = 0U;
 static uint32_t       s_brake_start_ms = 0U;
 static uint32_t       s_remote_zero_start_ms = 0U;
+static uint32_t       s_remote_last_rx_ms = 0U;
 static bool           s_remote_is_zero = true;
 static uint16_t       s_track_lost_cnt = 0U;
 static int16_t        s_track_last_error = 0;
@@ -60,8 +63,11 @@ void app_car_init(void)
     app_protocol_init();
 
     s_mode = CAR_MODE_IDLE;
+    s_estop_locked = false;
+    s_stop_reason = 0U;
     s_manual_mos = false;
     s_remote_is_zero = true;
+    s_remote_last_rx_ms = 0U;
     s_track_lost_cnt = 0U;
     s_track_last_error = 0;
 
@@ -73,6 +79,7 @@ void app_car_init(void)
 
 void app_car_stop_with_brake(void)
 {
+    s_stop_reason = 1U;
     app_control_reset();
     if (s_mode == CAR_MODE_IDLE)
     {
@@ -88,10 +95,54 @@ void app_car_stop_with_brake(void)
     car_sync_ir_state();
 }
 
+uint8_t app_car_get_stop_reason(void)
+{
+    return s_stop_reason;
+}
+
+bool app_car_is_estop_locked(void)
+{
+    return s_estop_locked;
+}
+
+bool app_car_is_stationary(void)
+{
+    const app_control_state_t *ctrl = app_control_get_state();
+    return s_mode == CAR_MODE_IDLE &&
+           ctrl->meas_vl_mms > -25.0f && ctrl->meas_vl_mms < 25.0f &&
+           ctrl->meas_vr_mms > -25.0f && ctrl->meas_vr_mms < 25.0f &&
+           bsp_track_get_cal_state() == TRACK_CAL_IDLE;
+}
+
+void app_car_emergency_stop(void)
+{
+    s_estop_locked = true;
+    app_car_stop_with_brake();
+    s_mode = CAR_MODE_BRAKING;
+    s_brake_start_ms = app_scheduler_get_ms();
+    bsp_motor_brake_all();
+    car_sync_ir_state();
+    s_stop_reason = 2U;
+    app_protocol_send_stat();
+}
+
+bool app_car_arm(void)
+{
+    if (!app_car_is_stationary()) return false;
+    s_estop_locked = false;
+    app_control_reset();
+    return true;
+}
+
 void app_car_set_mode(app_car_mode_t mode)
 {
+    if (mode != CAR_MODE_IDLE &&
+        (s_estop_locked || s_mode == CAR_MODE_BRAKING ||
+         bsp_track_get_cal_state() != TRACK_CAL_IDLE)) return;
+
     if (mode == CAR_MODE_IDLE)
     {
+        if (s_mode == CAR_MODE_BRAKING) return;
         if (s_mode == CAR_MODE_REMOTE || s_mode == CAR_MODE_TRACK)
         {
             app_car_stop_with_brake();
@@ -114,6 +165,8 @@ void app_car_set_mode(app_car_mode_t mode)
             s_remote_is_zero = true;
             s_remote_zero_start_ms = app_scheduler_get_ms();
         }
+        s_remote_last_rx_ms = app_scheduler_get_ms();
+        s_stop_reason = 0U;
         s_mode = CAR_MODE_REMOTE;
         car_sync_ir_state();
         return;
@@ -124,6 +177,7 @@ void app_car_set_mode(app_car_mode_t mode)
         app_control_reset();
         s_track_lost_cnt = 0U;
         s_track_last_error = 0;
+        s_stop_reason = 0U;
         s_mode = CAR_MODE_TRACK;
         car_sync_ir_state();
         return;
@@ -137,21 +191,34 @@ app_car_mode_t app_car_get_mode(void)
 
 void app_car_remote_csv(int16_t speed_pct, int16_t angle_deg)
 {
+    uint32_t now = app_scheduler_get_ms();
+    s_remote_last_rx_ms = now;
+
     if (speed_pct == 0 && angle_deg == 0)
     {
         app_control_set_target_wheel_mms(0, 0);
         if (s_mode == CAR_MODE_REMOTE || s_mode == CAR_MODE_TRACK)
         {
             s_remote_is_zero = true;
-            s_remote_zero_start_ms = app_scheduler_get_ms();
+            s_remote_zero_start_ms = now;
             app_car_stop_with_brake();
+        }
+        else if (s_mode == CAR_MODE_IDLE)
+        {
+            /* IDLE 下收到 0,0 也同步回正前轮舵机 */
+            bsp_servo_set_ratio(0);
         }
         return;
     }
 
+    /* 急停后丢弃旧运动帧，必须显式解除；校准采样期间不允许切入行驶。 */
+    if (s_estop_locked || s_mode == CAR_MODE_BRAKING ||
+        bsp_track_get_cal_state() != TRACK_CAL_IDLE) return;
+
     if (s_mode != CAR_MODE_REMOTE)
     {
         app_control_reset();
+        s_stop_reason = 0U;
         s_mode = CAR_MODE_REMOTE;
         car_sync_ir_state();
     }
@@ -160,7 +227,7 @@ void app_car_remote_csv(int16_t speed_pct, int16_t angle_deg)
     s_remote_is_zero = (speed_pct == 0);
     if (s_remote_is_zero)
     {
-        s_remote_zero_start_ms = app_scheduler_get_ms();
+        s_remote_zero_start_ms = now;
     }
     app_control_set_remote_csv(speed_pct, angle_deg);
 }
@@ -175,7 +242,7 @@ void app_car_remote_legacy(char dir_cmd)
         case 'R': app_car_remote_csv(40, 45);   break;
         case 'S':
         default:
-            app_car_remote_csv(0, 0);
+            app_car_emergency_stop();
             break;
     }
 }
@@ -193,7 +260,9 @@ bool app_car_get_manual_mos(void)
 
 bool app_car_save_params_safe(void)
 {
-    /* Flash 擦写期间 CPU 会短暂暂停，写前强制停机释放电机确保安全 */
+    if (!app_car_is_stationary()) return false;
+
+    /* Flash 擦写期间 CPU 会短暂暂停，仅允许停车后写入。 */
     app_control_reset();
     s_mode = CAR_MODE_IDLE;
     bsp_motor_coast_all();
@@ -210,6 +279,10 @@ static void car_handle_keys(void)
         {
             app_car_stop_with_brake();
         }
+        else if (s_estop_locked)
+        {
+            (void)app_car_arm();
+        }
         else
         {
             app_car_set_mode(CAR_MODE_TRACK);
@@ -222,10 +295,10 @@ static void car_handle_keys(void)
         app_car_set_manual_mos(!s_manual_mos);
     }
 
-    /* KEY3: 急停（电子刹车后滑行） */
+    /* KEY3 锁定急停；KEY1 第一次短按仅解除，第二次才启动巡线。 */
     if (bsp_key_pop_event(BSP_KEY_3) != BSP_KEY_EVT_NONE)
     {
-        app_car_stop_with_brake();
+        app_car_emergency_stop();
     }
 }
 
@@ -252,8 +325,20 @@ static void car_task_control_10ms(void)
             break;
 
         case CAR_MODE_REMOTE:
-            if (s_remote_is_zero &&
-                (uint32_t)(now - s_remote_zero_start_ms) >= MOTOR_REMOTE_IDLE_COAST_MS)
+            if (!s_remote_is_zero &&
+                (uint32_t)(now - s_remote_last_rx_ms) >= MOTOR_REMOTE_TIMEOUT_MS)
+            {
+                /* 仅有效遥控帧续期，超时后锁定，防止迟到帧恢复旧速度。 */
+                s_estop_locked = true;
+                s_remote_is_zero = true;
+                s_remote_zero_start_ms = now;
+                app_car_stop_with_brake();
+                s_stop_reason = 3U;
+                app_protocol_send_stat();
+                app_control_update_10ms(false);
+            }
+            else if (s_remote_is_zero &&
+                     (uint32_t)(now - s_remote_zero_start_ms) >= MOTOR_REMOTE_IDLE_COAST_MS)
             {
                 /* 无人操作静止超时，自动回到 IDLE 释放为自由滑行 */
                 s_mode = CAR_MODE_IDLE;
@@ -273,8 +358,10 @@ static void car_task_control_10ms(void)
             const bsp_track_data_t *trk = bsp_track_get_data();
             if (!trk->ready)
             {
-                /* 循迹板掉线，立即刹停保护 */
+                /* 循迹板掉线，立即刹停保护。 */
                 app_car_stop_with_brake();
+                s_stop_reason = 5U;
+                app_protocol_send_stat();
                 app_control_update_10ms(false);
                 break;
             }
@@ -285,6 +372,8 @@ static void car_task_control_10ms(void)
                 if (s_track_lost_cnt >= TRACK_LOST_MAX_COUNT)
                 {
                     app_car_stop_with_brake();
+                    s_stop_reason = 4U;
+                    app_protocol_send_stat();
                     app_control_update_10ms(false);
                     break;
                 }
@@ -363,15 +452,27 @@ void app_car_poll(void)
                 s_manual_mos = true;
                 app_protocol_notify_env_cal_done();
             }
+            if (evt.env_failed)
+            {
+                app_protocol_notify_cal_failed('E');
+            }
             if (evt.white_just_done)
             {
                 s_manual_mos = true;
                 app_protocol_notify_surface_cal_done(true, evt.white_val);
             }
+            if (evt.white_failed)
+            {
+                app_protocol_notify_cal_failed('W');
+            }
             if (evt.black_just_done)
             {
                 s_manual_mos = true;
                 app_protocol_notify_surface_cal_done(false, evt.black_val);
+            }
+            if (evt.black_failed)
+            {
+                app_protocol_notify_cal_failed('B');
             }
             if (evt.th_just_done)
             {

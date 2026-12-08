@@ -109,3 +109,19 @@ idf.py -p /dev/cu.usbmodem1101 build flash
 - 支持：阿克曼摇杆 / `W/A/S/D` 键盘遥控、双轮速度实时波形图、8 路红外校准、舵机三点限位校准、PID/速度在线调参、串口终端日志。
 
 更多串口协议细节请参阅 [Car_Project/PROTOCOL.md](Car_Project/PROTOCOL.md)，ESP32 端说明请参阅 [ESP32_UI/README.md](ESP32_UI/README.md)，上位机说明请参阅 [reach_car_ble_ui/README.md](reach_car_ble_ui/README.md)。
+
+
+## 操作保护更新与验证
+
+本轮先修复操作逻辑：急停锁定与显式解除、遥控帧超时停车、停车后校准/保存、恢复控制参数时保留硬件校准、主控状态过期提示。屏幕底部各页面保留急停入口，仪表页可解除急停；网页按“松开输入 → 解除急停 → 重新启动”操作。
+
+STM32、ESP32 与网页需成套更新。只更新网页时，旧 STM32 缺少 `SAFE` 状态，网页会禁止启动并提示更新主控。网页源修改后需要重新生成内置 Gzip：
+
+```bash
+python3 -c "import gzip,pathlib; p=pathlib.Path('reach_car_ble_ui/index.html'); pathlib.Path('ESP32_UI/main/web_ui.html.gz').write_bytes(gzip.compress(p.read_bytes(), compresslevel=9, mtime=0))"
+sh tests/run_control_safety.sh
+```
+
+主机回归使用真实状态机、协议、控制器及参数源码，以硬件桩验证急停后旧帧、解除条件、心跳超时、校准互斥、恢复保留校准与保存前停车检查。它不证明实际刹车距离、机械限位或触摸效果；上板验证仍需检查。
+
+新增文案后运行 `python3 tools/generate_ui_fonts.py` 更新屏幕字库（依赖 Pillow 与 macOS STHeiti Medium），再运行 `python3 tests/test_ui_font_coverage.py` 检查三种字号的汉字、全角标点与单位符号覆盖。完整分步校准向导、普通/高级模式和多端控制权仲裁仍待后续实现。

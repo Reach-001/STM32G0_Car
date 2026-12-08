@@ -51,6 +51,22 @@ static void parse_stm32_line(const char *line)
 {
     int64_t now_us = esp_timer_get_time();
 
+    if (strncmp(line, "SAFE,", 5) == 0)
+    {
+        unsigned locked, cal, reason;
+        if (sscanf(line + 5, "%u,%u,%u", &locked, &cal, &reason) == 3)
+        {
+            app_car_state_lock();
+            car_state_t *st = app_car_state_mut_locked();
+            st->safety_known = true;
+            st->estop_locked = locked != 0;
+            st->cal_state = (uint8_t)cal;
+            st->stop_reason = (uint8_t)reason;
+            app_car_state_unlock();
+        }
+        return;
+    }
+
     if (strncmp(line, "STAT,", 5) == 0)
     {
         unsigned mode, bat_mv, bat_pct, bat_low, mos, lost;
@@ -61,6 +77,7 @@ static void parse_stm32_line(const char *line)
         {
             app_car_state_lock();
             car_state_t *st = app_car_state_mut_locked();
+            st->stat_last_rx_us = now_us;
             st->mode = (uint8_t)mode;
             st->bat_mv = (uint16_t)bat_mv;
             st->bat_pct = (uint8_t)bat_pct;
@@ -263,7 +280,9 @@ static void parse_stm32_line(const char *line)
             app_car_state_unlock();
             app_car_state_set_toast("黑白差值太小请重采");
         }
-        else if (strcmp(line, "ERR,CAL,ENV") == 0)
+        else if (strcmp(line, "ERR,CAL,ENV") == 0 ||
+                 strcmp(line, "ERR,CAL,W") == 0 ||
+                 strcmp(line, "ERR,CAL,B") == 0)
         {
             st->env_cal_active = false;
             app_car_state_unlock();
@@ -271,6 +290,9 @@ static void parse_stm32_line(const char *line)
         }
         else if (strcmp(line, "OK,CAL,CLR") == 0)
         {
+            st->env_cal_active = false;
+            st->cal_white_ok = false;
+            st->cal_black_ok = false;
             app_car_state_unlock();
             app_car_state_set_toast("环境底噪已清零");
         }
@@ -302,7 +324,20 @@ static void parse_stm32_line(const char *line)
         else if (strcmp(line, "OK,RESET") == 0)
         {
             app_car_state_unlock();
-            app_car_state_set_toast("已恢复默认参数");
+            app_car_state_set_toast("控制参数已恢复，未保存");
+        }
+        else if (strcmp(line, "OK,ARM") == 0)
+        {
+            app_car_state_unlock();
+            app_car_state_set_toast("急停已解除，保持停止");
+        }
+        else if (strcmp(line, "ERR,LOCKED") == 0 || strcmp(line, "ERR,STOP_FIRST") == 0 ||
+                 strcmp(line, "ERR,BUSY") == 0 || strcmp(line, "ERR,SRV,CAL") == 0)
+        {
+            app_car_state_unlock();
+            const char *msg = strcmp(line, "ERR,LOCKED") == 0 ? "请先解除急停" :
+                              strcmp(line, "ERR,SRV,CAL") == 0 ? "限位无效，请重新校准" : "请先停车或等待校准完成";
+            app_car_state_set_toast(msg);
         }
         else if (strncmp(line, "ERR,", 4) == 0)
         {
@@ -320,30 +355,41 @@ static void parse_stm32_line(const char *line)
     }
 }
 
-static void uart_stm32_task(void *arg)
+/* 常驻任务不能返回；帧级提前返回仅放在解析函数中。 */
+static void __attribute__((noreturn)) uart_stm32_task(void *arg)
 {
     (void)arg;
     uint8_t rx_chunk[128];
     char line[160];
     size_t line_len = 0;
+    bool line_overflow = false;
 
     /* 启动后延迟 300ms 请求一次 STM32 参数同步 */
     vTaskDelay(pdMS_TO_TICKS(300));
     app_uart_stm32_send_fmt("GET,PARAM\r\n");
     app_uart_stm32_send_fmt("GET,STAT\r\n");
 
+    int64_t last_status_query_us = 0;
     int64_t last_ble_stat_us = 0;
     int64_t last_ble_trk_us = 0;
+    int64_t last_ble_safe_us = 0;
+    char last_ble_safe[sizeof(line)] = "";
 
     while (1)
     {
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - last_status_query_us >= 1000000LL)
+        {
+            last_status_query_us = now_us;
+            app_uart_stm32_send_fmt("GET,STAT\r\n");
+        }
         int n = uart_read_bytes(STM32_UART_PORT, rx_chunk, sizeof(rx_chunk), pdMS_TO_TICKS(20));
         for (int i = 0; i < n; i++)
         {
             uint8_t c = rx_chunk[i];
             if (c == '\r' || c == '\n')
             {
-                if (line_len > 0)
+                if (line_len > 0 && !line_overflow)
                 {
                     line[line_len] = '\0';
                     parse_stm32_line(line);
@@ -373,24 +419,40 @@ static void uart_stm32_task(void *arg)
                             app_ble_bridge_notify_text(fwd);
                         }
                     }
+                    else if (strncmp(line, "SAFE,", 5) == 0)
+                    {
+                        int64_t now = esp_timer_get_time();
+                        if (strcmp(last_ble_safe, line) != 0 || now - last_ble_safe_us >= 500000LL)
+                        {
+                            snprintf(last_ble_safe, sizeof(last_ble_safe), "%s", line);
+                            last_ble_safe_us = now;
+                            app_ble_bridge_notify_text(fwd);
+                        }
+                    }
                     else if (strncmp(line, "ENV,", 4) == 0 ||
                              strncmp(line, "SRV,", 4) == 0 ||
                              strncmp(line, "PARAM,", 6) == 0)
                     {
                         app_ble_bridge_notify_text(fwd);
                     }
-                    line_len = 0;
                 }
+                line_len = 0;
+                line_overflow = false;
             }
             else if (c >= 0x20 && c <= 0x7E)
             {
-                if (line_len < sizeof(line) - 1)
+                if (!line_overflow)
                 {
-                    line[line_len++] = (char)c;
-                }
-                else
-                {
-                    line_len = 0;
+                    if (line_len < sizeof(line) - 1)
+                    {
+                        line[line_len++] = (char)c;
+                    }
+                    else
+                    {
+                        /* 丢弃超长整行直到换行符，防止截断碎片被误当新帧解析 */
+                        line_overflow = true;
+                        line_len = 0;
+                    }
                 }
             }
         }

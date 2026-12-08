@@ -672,6 +672,15 @@
       @media (max-width: 560px) {
         .topbar { padding: 8px 10px; }
         .brand-title { font-size: 16px; }
+        .brand { width: 100%; }
+        #estop-btn { margin-left: auto; min-height: 40px; }
+        .top-actions { width: 100%; gap: 6px; flex-wrap: nowrap; }
+        .top-actions select { flex: 1; min-width: 0; }
+        .top-actions button { padding: 8px; min-height: 40px; white-space: nowrap; }
+        .btn-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .btn-row button { min-height: 44px; white-space: nowrap; }
+        #btn-ir-pol { flex-shrink: 0; }
+
         .wrap { padding: 10px 10px 24px; gap: 10px; }
         .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
         .t-card { padding: 8px 10px; }
@@ -692,6 +701,7 @@
         <div class="brand">
           <span class="brand-title">Reach_Car</span>
           <span id="conn-pill" class="pill"><span class="dot"></span>未连接</span>
+          <button id="estop-btn" class="estop-btn">急停</button>
         </div>
         <div class="top-actions">
           <select id="transport-select" aria-label="连接通道">
@@ -700,8 +710,12 @@
           </select>
           <button id="connect-btn" class="btn-mint">连接</button>
           <button id="disconnect-btn" class="btn-white" disabled>断开</button>
-          <button id="estop-btn" class="estop-btn">急停</button>
+          <button id="arm-btn" class="btn-white" disabled>解除急停</button>
         </div>
+      </div>
+      <div class="topbar-inner" role="status" aria-live="polite" style="font-size:13px;padding-top:6px">
+        <span id="safety-status">等待主控状态，暂不可启动</span>
+        <span id="action-status">修改参数仅临时生效，保存后断电保留</span>
       </div>
     </header>
 
@@ -821,6 +835,7 @@
             <div class="card-hdr">
               <div>
                 <h2 class="card-title">8 路红外自动校准</h2>
+                <div class="card-sub">顺序：采环境 → 全部置于白底采白 → 黑线覆盖采样区域采黑 → 移动黑线检查识别 → 保存</div>
                 <div id="ir-summary" class="card-sub">掩码:00  偏差:0  阈值:100</div>
               </div>
               <button id="btn-ir-pol" class="btn-white" style="padding: 6px 10px; font-size: 12px">极性:黑低</button>
@@ -840,7 +855,7 @@
               <button id="btn-cal-env" class="btn-blue">环境校准</button>
               <button id="btn-cal-w" class="btn-white">采白底</button>
               <button id="btn-cal-b" class="btn-dark">采黑底</button>
-              <button id="btn-cal-save" class="btn-mint">保存Flash</button>
+              <button id="btn-cal-save" class="btn-mint">保存全部参数</button>
             </div>
           </div>
 
@@ -848,8 +863,8 @@
           <div class="card">
             <div class="card-hdr">
               <div>
-                <h2 class="card-title">前轮舵机限位校准 (PB1)</h2>
-                <div class="card-sub">滑条已与实机同向：左拖左转，右拖右转</div>
+                <h2 class="card-title">前轮转向校准</h2>
+                <div class="card-sub">请先停车。以车头前进方向区分左右；先设中位，再小步调整两侧，避免顶死。</div>
               </div>
               <strong id="srv-cur-val" style="color: var(--mint-dark); font-size: 14px">1500us (0%)</strong>
             </div>
@@ -876,7 +891,7 @@
               <button id="btn-srv-test-l" class="btn-white">测左限</button>
               <button id="btn-srv-test-c" class="btn-white">回中位</button>
               <button id="btn-srv-test-r" class="btn-white">测右限</button>
-              <button id="btn-srv-save" class="btn-mint">保存Flash</button>
+              <button id="btn-srv-save" class="btn-mint">保存全部参数</button>
             </div>
           </div>
         </div>
@@ -888,11 +903,11 @@
           <div class="card-hdr">
             <div>
               <h2 class="card-title">速度、遥测与 Flash 管理</h2>
-              <div class="card-sub">修改后立即生效，点击「保存Flash」掉电不丢失</div>
+              <div class="card-sub">修改后立即生效，点击「保存全部参数」掉电不丢失</div>
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap">
               <button id="btn-param-sync" class="btn-white">同步参数</button>
-              <button id="btn-param-save" class="btn-mint">保存Flash</button>
+              <button id="btn-param-save" class="btn-mint">保存全部参数</button>
               <button id="btn-param-reset" class="btn-red-soft">恢复默认</button>
             </div>
           </div>
@@ -1092,6 +1107,14 @@
           rxBuf: "",
           activeTab: "drive",
           carMode: 0,
+          lastStatAt: 0,
+          safeKnown: false,
+          estopLocked: true,
+          calBusy: false,
+          stopReason: 0,
+          pendingStop: false,
+          pendingAction: null,
+          dirty: false,
           trackPol: 0,
           draggingIrTh: false,
           draggingSrv: false,
@@ -1120,6 +1143,28 @@
           app.transport = "ws";
         }
 
+        function actionStatus(msg) {
+          $("action-status").textContent = msg;
+        }
+
+        function mainOnline() {
+          return app.connected && app.lastStatAt > 0 && Date.now() - app.lastStatAt < 2500;
+        }
+
+        function refreshSafetyUi() {
+          const online = mainOnline();
+          $("st-link").textContent = online ? "STM32 在线" : "主控数据已过期";
+          $("safety-status").textContent = !app.connected ? "无线未连接" : !online ?
+            "无线已连接，等待主控数据；请检查主控供电及串口" : !app.safeKnown ?
+            "主控未提供保护状态，请同时更新 STM32 固件" : app.pendingStop ?
+            "已发送急停请求，等待主控确认" : app.estopLocked ?
+            "急停已锁定：松开操作后点「解除急停」" : app.calBusy ?
+            "正在校准，请保持车辆不动" : app.carMode === 0 && app.stopReason ?
+            ["", "已主动停止，可重新启动", "急停已解除，可重新启动", "遥控输入超时，请检查连接", "已因连续丢线停车，请检查黑线与阈值", "循迹传感器异常，请检查连线"][app.stopReason] || "已停止" : "主控在线，可操作";
+          $("arm-btn").disabled = !online || !app.safeKnown || !app.estopLocked || app.pendingStop || app.carMode !== 0;
+          $("btn-mode-track").disabled = !online || !app.safeKnown || app.estopLocked || app.pendingStop || app.calBusy;
+        }
+
         function toast(msg) {
           const el = $("toast");
           el.textContent = msg;
@@ -1136,7 +1181,7 @@
           if (
             kind === "rx" &&
             $("hide-tel-chk").checked &&
-            (text.startsWith("STAT,") || text.startsWith("TRK,"))
+            (text.startsWith("STAT,") || text.startsWith("TRK,") || text.startsWith("SAFE,"))
           ) {
             return;
           }
@@ -1158,6 +1203,11 @@
 
         function setConnUi(ok, label) {
           app.connected = ok;
+          app.lastStatAt = 0;
+          app.safeKnown = false;
+          app.pendingStop = false;
+          resetDriveInputs();
+          refreshSafetyUi();
           const pill = $("conn-pill");
           pill.className = "pill" + (ok ? (app.transport === "ws" ? " online" : " blue") : "");
           pill.innerHTML = `<span class="dot"></span>${label}`;
@@ -1167,7 +1217,48 @@
         }
 
         /* ---------------- 统一发送接口（Wi-Fi WS + BLE 队列防冲突） ---------------- */
+        function isMotionFrame(str) {
+          const t = str.trim();
+          if (t === "0,0" || t === "S") return false;
+          return /^-?\d+,-?\d+$/.test(t) || /^[FBLR]$/.test(t);
+        }
+
         async function sendText(str) {
+          const t = str.trim();
+          const stop = t === "S";
+          const stopFrame = stop || t === "0,0" || t === "MODE,0";
+          if (/^MODE,[12]$/.test(t)) { resetDriveInputs(); app.bleQueue = app.bleQueue.filter(item => !item.motion); }
+          if (stopFrame) {
+            resetDriveInputs();
+            app.bleQueue = [];
+            if (stop) app.pendingStop = true;
+          }
+          const query = t.startsWith("GET,") || t === "PING";
+          if (!app.connected) {
+            if (!query) { actionStatus("未发送：无线未连接"); toast("请先连接小车"); }
+            return false;
+          }
+          if (!stopFrame && !query && !mainOnline()) {
+            toast("主控数据已过期，请检查连接"); return false;
+          }
+          if ((isMotionFrame(str) || /^MODE,[12]$/.test(t)) &&
+              (!app.safeKnown || app.estopLocked || app.pendingStop || app.calBusy)) {
+            toast(app.calBusy ? "请等待校准完成" : "请先解除急停并重新操作"); return false;
+          }
+          if (/^(CAL,|SRV,|SAVE$|RESET,)/.test(t) &&
+              (app.carMode !== 0 || app.calBusy)) {
+            toast("请先停止车辆，等待停稳后再操作"); return false;
+          }
+          if (/^(CAL,|SAVE$|RESET,|ARM$)/.test(t)) {
+            if (app.pendingAction) { toast("上一项操作尚未完成，请等待"); return false; }
+            app.pendingAction = { command: t, at: Date.now() };
+            const actions = { "ARM": "正在解除急停", "SAVE": "正在保存全部参数，请稍候", "RESET,PARAM": "正在恢复控制参数", "CAL,ENV": "正在采环境光，请保持车辆不动", "CAL,WHITE": "正在采白底，请保持传感器全部位于白色区域", "CAL,BLACK": "正在采黑线，请保持车辆不动" };
+            actionStatus(actions[t] || "正在执行操作，请稍候");
+          }
+          if (/^(SPD,|PID,|TRK,|SRV,CAL,|CAL,)/.test(t)) {
+            app.dirty = true;
+            if (!app.pendingAction) actionStatus("参数已修改，等待主控确认；尚未保存");
+          }
           const bytes = enc.encode(str);
           if (app.transport === "ws") {
             if (!app.ws || app.ws.readyState !== WebSocket.OPEN) return;
@@ -1176,9 +1267,17 @@
             return;
           }
           if (!app.bleWrite) return;
-          /* BLE 队列最多保留 4 条，超载时丢弃中间摇杆帧保留最新指令 */
-          if (app.bleQueue.length >= 4) app.bleQueue.shift();
-          app.bleQueue.push({ str, bytes });
+          const motion = isMotionFrame(str);
+          /* BLE 队列最多保留 6 条，满时优先丢弃旧的运动帧，不丢急停与配置指令 */
+          if (app.bleQueue.length >= 6) {
+            let dropIdx = app.bleQueue.findIndex((it) => it.motion);
+            if (dropIdx < 0) dropIdx = app.bleQueue.findIndex((it) => !it.urgent);
+            if (dropIdx >= 0) app.bleQueue.splice(dropIdx, 1);
+            else return false;
+          }
+          const item = { str, bytes, motion, urgent: stopFrame, retries: 0 };
+          if (stopFrame) app.bleQueue.unshift(item);
+          else app.bleQueue.push(item);
           drainBleQueue();
         }
 
@@ -1196,7 +1295,11 @@
               log("tx", item.str, item.bytes);
             } catch (e) {
               log("err", `BLE 发送失败: ${e.message}`);
-              break;
+              if (!item.motion && item.retries < 1 && app.bleWrite && (!app.pendingStop || item.urgent)) {
+                item.retries++;
+                app.bleQueue.unshift(item);
+              }
+              await new Promise((r) => setTimeout(r, 40));
             }
           }
           app.bleBusy = false;
@@ -1206,6 +1309,13 @@
         function connectWs() {
           app.wsManualClose = false;
           clearTimeout(app.wsReconnectTimer);
+          if (app.ws) {
+            const old = app.ws;
+            app.ws = null;
+            old.onopen = old.onmessage = old.onerror = old.onclose = null;
+            try { old.close(); } catch (_) {}
+          }
+          app.rxBuf = "";
           const url = $("ws-url-input").value.trim() || defaultWsUrl;
           setConnUi(false, "连接 Wi-Fi...");
           log("sys", `连接 ${url}`);
@@ -1213,6 +1323,7 @@
           app.ws = ws;
 
           ws.onopen = () => {
+            if (app.ws !== ws) return;
             setConnUi(true, "Wi-Fi 已连");
             log("sys", "WebSocket 已建立，正在同步小车参数");
             toast("Wi-Fi 已连接");
@@ -1226,18 +1337,24 @@
           };
 
           ws.onmessage = (ev) => {
+            if (app.ws !== ws) return;
             const txt = typeof ev.data === "string" ? ev.data : "";
             feedRxChunk(txt, enc.encode(txt));
           };
 
           ws.onerror = () => {
+            if (app.ws !== ws) return;
             log("err", "WebSocket 连接异常（请确认已连上小车 Wi-Fi: Reach_Car）");
           };
 
           ws.onclose = () => {
+            if (app.ws !== ws) return;
             app.ws = null;
+            app.rxBuf = "";
             setConnUi(false, "未连接");
             stopJoyLoop();
+            stopKbdLoop();
+            joy.active = false;
             if (!app.wsManualClose && isHttpHost) {
               app.wsReconnectTimer = setTimeout(connectWs, 2000);
             }
@@ -1263,8 +1380,11 @@
             app.bleNotify = null;
             app.bleWrite = null;
             app.bleQueue = [];
+            app.rxBuf = "";
             setConnUi(false, "未连接");
             stopJoyLoop();
+            stopKbdLoop();
+            joy.active = false;
             log("sys", "BLE 已断开");
           });
 
@@ -1274,10 +1394,12 @@
           const write = await service.getCharacteristic(WRITE_UUID);
           await notify.startNotifications();
           notify.addEventListener("characteristicvaluechanged", (ev) => {
-            const bytes = new Uint8Array(ev.target.value.buffer);
+            const dv = ev.target.value;
+            const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
             feedRxChunk(dec.decode(bytes), bytes);
           });
 
+          app.rxBuf = "";
           app.bleDevice = dev;
           app.bleNotify = notify;
           app.bleWrite = write;
@@ -1292,9 +1414,16 @@
         function disconnect() {
           app.wsManualClose = true;
           clearTimeout(app.wsReconnectTimer);
+          stopJoyLoop();
+          stopKbdLoop();
+          joy.active = false;
+          keysDown.clear();
+          document.querySelectorAll(".kbd.active").forEach((el) => el.classList.remove("active"));
           if (app.ws) {
-            try { app.ws.close(); } catch (_) {}
+            const old = app.ws;
             app.ws = null;
+            old.onopen = old.onmessage = old.onerror = old.onclose = null;
+            try { old.close(); } catch (_) {}
           }
           if (app.bleDevice?.gatt?.connected) {
             app.bleDevice.gatt.disconnect();
@@ -1303,6 +1432,7 @@
           app.bleNotify = null;
           app.bleWrite = null;
           app.bleQueue = [];
+          app.rxBuf = "";
           setConnUi(false, "未连接");
         }
 
@@ -1320,11 +1450,52 @@
         }
 
         function handleLine(line) {
+          if (line.startsWith("SAFE,")) {
+            const p = line.slice(5).split(",").map(Number);
+            if (p.length === 3 && p.every(Number.isFinite)) {
+              app.safeKnown = true;
+              app.estopLocked = p[0] !== 0;
+              app.calBusy = p[1] !== 0;
+              app.stopReason = p[2];
+              if (app.estopLocked) { app.pendingStop = false; resetDriveInputs(); }
+              refreshSafetyUi();
+            }
+            return;
+          }
+          if (line.startsWith("OK,") || line.startsWith("ERR,")) {
+            const pending = app.pendingAction;
+            const expected = pending?.command === "ARM" ? "OK,ARM" :
+              pending?.command === "SAVE" ? "OK,SAVE" :
+              pending?.command?.startsWith("RESET,") ? "OK,RESET" :
+              pending?.command === "CAL,WHITE" ? "OK,CAL,W," :
+              pending?.command === "CAL,BLACK" ? "OK,CAL,B," : "OK,CAL,ENV";
+            if (pending && (line.startsWith(expected) || line.startsWith("ERR,"))) app.pendingAction = null;
+            if (line === "OK,ARM") { actionStatus("急停已解除，车辆保持停止；请重新操作启动"); toast("急停已解除"); return; }
+            if (line.startsWith("ERR,")) {
+              const errors = {
+                "ERR,LOCKED": "急停已锁定，请先解除急停",
+                "ERR,STOP_FIRST": "请先停车并等待停稳；校准中请等待完成",
+                "ERR,BUSY": "正在刹车或校准，请稍后重试",
+                "ERR,SAVE": "保存失败，修改尚未写入，请重试",
+                "ERR,SRV,CAL": "限位无效：左右限位应位于中位两侧，并留出有效行程"
+              };
+              const message = errors[line] || (line.startsWith("ERR,CAL") ?
+                "校准失败：检查传感器连接、离地高度及黑白区域摆放后重试" : "主控拒绝操作：" + line);
+              actionStatus(message); toast(message); return;
+            }
+            if (line === "OK,CAL,ENV") actionStatus("环境光采样完成；下一步：全部传感器放在白底，点击采白底");
+            else if (line.startsWith("OK,CAL,W,")) actionStatus("白底采样完成；下一步：将黑线置于采样区域，点击采黑底");
+            else if (line.startsWith("OK,CAL,B,")) actionStatus("黑线采样完成；移动黑线检查识别位置，然后保存参数");
+            else if (line.startsWith("OK,CAL,TH,")) actionStatus("黑白阈值已生成；移动黑线验证识别效果后保存参数");
+            if (line === "OK,SPD" || line === "OK,PID" || line === "OK,TRK") actionStatus("主控已接受参数；尚未保存，断电将恢复上次保存值");
+          }
           if (line.startsWith("STAT,")) {
             const p = line.slice(5).split(",").map(Number);
             if (p.length >= 11 && !p.some(Number.isNaN)) {
               const [mode, mv, pct, low, vl, vr, tl, tr, err, mos, lost] = p;
+              app.lastStatAt = Date.now();
               app.carMode = mode;
+              refreshSafetyUi();
               $("st-mode").textContent = MODE_NAMES[mode] || "待机";
               $("st-link").textContent = "STM32 在线";
               const batEl = $("st-bat");
@@ -1432,8 +1603,8 @@
           }
 
           if (line === "PONG") { toast("主控连接正常 (PONG)"); return; }
-          if (line === "OK,SAVE") { toast("已保存至 STM32 Flash"); return; }
-          if (line === "OK,RESET") { toast("已恢复默认参数"); return; }
+          if (line === "OK,SAVE") { app.dirty = false; actionStatus("全部运行参数与校准已保存，断电后保留"); toast("已保存，断电保留"); return; }
+          if (line === "OK,RESET") { app.dirty = true; actionStatus("已恢复控制参数，保留红外与舵机校准；尚未保存"); toast("已恢复控制参数"); return; }
           if (line === "OK,CAL,ENV") { toast("环境光校准完成"); return; }
           if (line.startsWith("OK,CAL,W,")) { toast(`白底已记录: ${line.slice(9)}`); return; }
           if (line.startsWith("OK,CAL,B,")) { toast(`黑底已记录: ${line.slice(9)}`); return; }
@@ -1443,6 +1614,10 @@
             return;
           }
           if (line === "ERR,CAL,TH") { toast("黑白差值太小，请重采"); return; }
+          if (line === "ERR,CAL,ENV" || line === "ERR,CAL,W" || line === "ERR,CAL,B") {
+            toast("循迹传感器未就绪");
+            return;
+          }
           if (line === "OK,SRV,CAL,L") { toast("已设为左限位"); return; }
           if (line === "OK,SRV,CAL,C") { toast("已设为中位"); return; }
           if (line === "OK,SRV,CAL,R") { toast("已设为右限位"); return; }
@@ -1480,13 +1655,22 @@
           ang: 0,
           cmd: "S",
           lastPayload: "",
+          lastSentAt: 0,
           timer: null,
+          kbdTimer: null,
         };
 
         function stopJoyLoop() {
           if (joy.timer) {
             clearInterval(joy.timer);
             joy.timer = null;
+          }
+        }
+
+        function stopKbdLoop() {
+          if (joy.kbdTimer) {
+            clearInterval(joy.kbdTimer);
+            joy.kbdTimer = null;
           }
         }
 
@@ -1500,13 +1684,18 @@
         }
 
         function sendJoyNow(force) {
-          if (!app.connected) return;
+          if (!mainOnline() || app.estopLocked || app.pendingStop || !app.safeKnown) return;
           const payload =
             $("joy-mode").value === "legacy"
               ? `${joy.cmd}\r\n`
               : `${joy.spd},${joy.ang}\r\n`;
-          if (!force && payload === joy.lastPayload) return;
+          const now = Date.now();
+          const moving = joy.spd !== 0 || joy.ang !== 0;
+          /* 运动期间每 250ms 重发心跳，匹配 STM32 1000ms 失联看门狗保护 */
+          const needHeartbeat = moving && (now - joy.lastSentAt >= 250);
+          if (!force && !needHeartbeat && payload === joy.lastPayload) return;
           joy.lastPayload = payload;
+          joy.lastSentAt = now;
           sendText(payload);
         }
 
@@ -1550,8 +1739,8 @@
 
         $("joystick").addEventListener("pointerdown", (e) => {
           e.preventDefault();
-          if (!app.connected) {
-            toast("请先点击右上角「连接」");
+          if (!mainOnline() || !app.safeKnown || app.estopLocked || app.pendingStop) {
+            toast("请先连接主控并解除急停");
             return;
           }
           joy.active = true;
@@ -1574,7 +1763,7 @@
         /* 键盘 WASD / 方向键 / 空格急停 */
         const keysDown = new Set();
         function syncKeyboardDrive() {
-          if (!app.connected || joy.active) return;
+          if (!mainOnline() || app.estopLocked || app.pendingStop || !app.safeKnown || joy.active || app.activeTab !== "drive") return;
           const up = keysDown.has("w") || keysDown.has("arrowup");
           const dn = keysDown.has("s") || keysDown.has("arrowdown");
           const lf = keysDown.has("a") || keysDown.has("arrowleft");
@@ -1589,25 +1778,57 @@
 
           setJoyUi((joy.ang / 45) * 58, (-joy.spd / 100) * 58);
           sendJoyNow(true);
+
+          if (joy.spd !== 0 || joy.ang !== 0) {
+            if (!joy.kbdTimer) {
+              joy.kbdTimer = setInterval(() => sendJoyNow(false), 200);
+            }
+          } else {
+            stopKbdLoop();
+          }
         }
+
+        function resetDriveInputs() {
+          joy.active = false;
+          stopJoyLoop();
+          stopKbdLoop();
+          keysDown.clear();
+          joy.spd = 0; joy.ang = 0; joy.cmd = "S";
+          joy.lastPayload = "";
+          document.querySelectorAll(".kbd.active").forEach((el) => el.classList.remove("active"));
+          setJoyUi(0, 0);
+        }
+
+        function releaseAllDriveInputs() {
+          const hadInput = joy.active || keysDown.size > 0 || joy.spd !== 0 || joy.ang !== 0;
+          resetDriveInputs();
+          if (hadInput && app.connected) sendText("0,0\r\n");
+        }
+
+        window.addEventListener("blur", releaseAllDriveInputs);
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) releaseAllDriveInputs();
+        });
 
         function setKbdVisual(k, on) {
           document.querySelectorAll(`.kbd[data-k="${k}"]`).forEach((el) => el.classList.toggle("active", on));
         }
 
         window.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") { e.preventDefault(); sendText("S\r\n"); return; }
           if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
           const k = e.key.toLowerCase();
           if (k === " ") {
             e.preventDefault();
             setKbdVisual(" ", true);
-            keysDown.clear();
             sendText("S\r\n");
-            toast("急停刹车");
+            toast("已发送急停请求");
             return;
           }
+          if (app.activeTab !== "drive" || !mainOnline() || !app.safeKnown || app.estopLocked || app.pendingStop) return;
           if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
             e.preventDefault();
+            if (e.repeat && !keysDown.has(k)) return;
             if (!keysDown.has(k)) {
               keysDown.add(k);
               setKbdVisual(k, true);
@@ -1696,6 +1917,7 @@
           btn.addEventListener("click", () => {
             const prev = app.activeTab;
             const next = btn.dataset.tab;
+            releaseAllDriveInputs();
             app.activeTab = next;
             document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
             document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${next}`));
@@ -1705,7 +1927,7 @@
                 sendText("MOS,1\r\n");
                 sendText("GET,ENV\r\n");
                 sendText("GET,SRV\r\n");
-              } else if (prev === "cal" && app.carMode !== 2) {
+              } else if (prev === "cal") {
                 sendText("MOS,0\r\n");
               }
               if (next === "tune") sendText("GET,PARAM\r\n");
@@ -1722,8 +1944,9 @@
           else connectBle().catch((e) => { setConnUi(false, "未连接"); log("err", e.message); toast(e.message); });
         });
 
-        $("disconnect-btn").addEventListener("click", disconnect);
-        $("estop-btn").addEventListener("click", () => { sendText("S\r\n"); toast("已触发急停"); });
+        $("disconnect-btn").addEventListener("click", () => { releaseAllDriveInputs(); disconnect(); });
+        $("arm-btn").addEventListener("click", () => { resetDriveInputs(); sendText("ARM\r\n"); });
+        $("estop-btn").addEventListener("click", () => { sendText("S\r\n"); toast("已发送急停请求"); });
 
         $("max-speed").addEventListener("input", (e) => { $("max-speed-val").textContent = `${e.target.value}%`; });
         $("btn-mode-track").addEventListener("click", () => sendText("MODE,2\r\n"));
@@ -1739,6 +1962,9 @@
 
         /* 红外校准事件 */
         $("ir-th-slider").addEventListener("pointerdown", () => { app.draggingIrTh = true; });
+        $("ir-th-slider").addEventListener("pointerup", () => { app.draggingIrTh = false; });
+        $("ir-th-slider").addEventListener("pointercancel", () => { app.draggingIrTh = false; });
+        $("ir-th-slider").addEventListener("blur", () => { app.draggingIrTh = false; });
         $("ir-th-slider").addEventListener("input", (e) => {
           const v = Number(e.target.value);
           updateIrThVisual(v);
@@ -1773,6 +1999,9 @@
           }
         }
         $("srv-slider").addEventListener("pointerdown", () => { app.draggingSrv = true; });
+        $("srv-slider").addEventListener("pointerup", () => { app.draggingSrv = false; });
+        $("srv-slider").addEventListener("pointercancel", () => { app.draggingSrv = false; });
+        $("srv-slider").addEventListener("blur", () => { app.draggingSrv = false; });
         $("srv-slider").addEventListener("input", (e) => sendSrvPos(Number(e.target.value), false));
         $("srv-slider").addEventListener("change", (e) => {
           app.draggingSrv = false;
@@ -1818,7 +2047,9 @@
 
         function sendPid(tag) {
           const k = tag.toLowerCase();
-          const vals = [0, 1, 2].map((i) => Math.max(0, Math.min(50, Number($(`p-${k}-${i}`).value) || 0)));
+          /* 与 STM32 app_param_sanitize() 上限保持严格一致 */
+          const limits = tag === "S" ? [50, 10, 30] : [50, 20, 20];
+          const vals = [0, 1, 2].map((i) => Math.max(0, Math.min(limits[i], Number($(`p-${k}-${i}`).value) || 0)));
           vals.forEach((v, i) => { $(`p-${k}-${i}`).value = v.toFixed(2); });
           sendText(`PID,${tag},${vals[0].toFixed(2)},${vals[1].toFixed(2)},${vals[2].toFixed(2)}\r\n`);
         }
@@ -1854,7 +2085,9 @@
         });
         $("btn-param-sync").addEventListener("click", () => sendText("GET,PARAM\r\n"));
         $("btn-param-save").addEventListener("click", () => sendText("SAVE\r\n"));
-        $("btn-param-reset").addEventListener("click", () => sendText("RESET,PARAM\r\n"));
+        $("btn-param-reset").addEventListener("click", () => {
+          if (confirm("恢复速度与 PID 等控制参数？\n保留红外和舵机校准。车辆必须先停稳，恢复后需保存才会断电保留。")) sendText("RESET,PARAM\r\n");
+        });
 
         /* 终端发送 */
         function sendConsoleCmd() {
@@ -1869,6 +2102,20 @@
         $("cmd-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendConsoleCmd(); });
         $("log-clear-btn").addEventListener("click", () => { $("log-box").innerHTML = ""; });
 
+        setInterval(() => {
+          if (app.connected) sendText("GET,STAT\r\n");
+          if (app.pendingAction && Date.now() - app.pendingAction.at > 4000) {
+            actionStatus("操作未收到确认：" + app.pendingAction.command + "；请检查主控连接后重试");
+            app.pendingAction = null;
+          }
+          if (!mainOnline()) {
+            resetDriveInputs();
+            app.safeKnown = false;
+            $("st-mode").textContent = "状态未知";
+            ["st-vl", "st-vr"].forEach(id => $(id).textContent = "-- mm/s");
+          }
+          refreshSafetyUi();
+        }, 1000);
         drawWave();
 
         /* 从 ESP32 热点直接访问时自动连接 WebSocket */

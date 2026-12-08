@@ -19,5 +19,6 @@ void app_protocol_send_telemetry(void);
 void app_protocol_notify_env_cal_done(void);
 void app_protocol_notify_surface_cal_done(bool is_white, uint8_t val);
 void app_protocol_notify_th_cal_done(bool ok, uint8_t th, uint8_t min_v, uint8_t max_v);
+void app_protocol_notify_cal_failed(char tag);
 
 #endif /* APP_PROTOCOL_H */

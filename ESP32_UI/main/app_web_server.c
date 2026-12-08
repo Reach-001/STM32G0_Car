@@ -22,6 +22,7 @@
 #include "freertos/semphr.h"
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static const char *TAG = "web_srv";
 
@@ -98,11 +99,12 @@ static void ws_remove_fd(int fd)
         car_state_t *st = app_car_state_mut_locked();
         st->ws_clients = cnt;
         bool ble_on = st->ble_connected;
+        uint8_t mode = st->mode;
         app_car_state_unlock();
 
-        if (cnt == 0 && !ble_on)
+        if (cnt == 0 && !ble_on && mode == 1)
         {
-            /* 最后一个网页客户端断开且无 BLE 接管时，自动急停保护 */
+            /* 最后一个网页客户端断开且处于遥控模式、无 BLE 接管时，自动急停保护（不打断自动巡线） */
             app_uart_stm32_send_fmt("S\r\n");
         }
     }
@@ -114,7 +116,7 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     const size_t gz_len = (size_t)(web_ui_html_gz_end - web_ui_html_gz_start);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
     return httpd_resp_send(req, (const char *)web_ui_html_gz_start, (ssize_t)gz_len);
 }
 
@@ -149,6 +151,18 @@ static esp_err_t ws_handler(httpd_req_t *req)
         return ret;
     }
 
+    if (ws_pkt.type == HTTPD_WS_TYPE_CLOSE)
+    {
+        if (ws_pkt.len > 0 && ws_pkt.len <= 256)
+        {
+            uint8_t discard[260];
+            ws_pkt.payload = discard;
+            (void)httpd_ws_recv_frame(req, &ws_pkt, ws_pkt.len);
+        }
+        ws_remove_fd(fd);
+        return ESP_OK;
+    }
+
     if (ws_pkt.len == 0)
     {
         return ESP_OK;
@@ -168,12 +182,6 @@ static esp_err_t ws_handler(httpd_req_t *req)
         return ret;
     }
 
-    if (ws_pkt.type == HTTPD_WS_TYPE_CLOSE)
-    {
-        ws_remove_fd(fd);
-        return ESP_OK;
-    }
-
     if (ws_pkt.type == HTTPD_WS_TYPE_TEXT || ws_pkt.type == HTTPD_WS_TYPE_BINARY)
     {
         ws_add_fd(fd);
@@ -189,6 +197,11 @@ static void ws_close_cb(httpd_handle_t hd, int sockfd)
 {
     (void)hd;
     ws_remove_fd(sockfd);
+    /* 自定义 close_fn 会替代 httpd 默认的 close()，必须手动关闭防止 socket fd 泄漏 */
+    if (sockfd >= 0)
+    {
+        close(sockfd);
+    }
 }
 
 typedef struct

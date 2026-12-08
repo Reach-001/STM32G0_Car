@@ -38,10 +38,10 @@ static bool parse_int32(const char *s, int32_t *out)
         return false;
     }
 
-    int32_t sign = 1;
+    bool neg = false;
     if (*s == '-')
     {
-        sign = -1;
+        neg = true;
         s++;
     }
     else if (*s == '+')
@@ -54,10 +54,16 @@ static bool parse_int32(const char *s, int32_t *out)
         return false;
     }
 
-    int32_t val = 0;
+    const uint32_t limit = neg ? 2147483648UL : 2147483647UL;
+    uint32_t val = 0UL;
     while (*s >= '0' && *s <= '9')
     {
-        val = val * 10 + (int32_t)(*s - '0');
+        uint32_t digit = (uint32_t)(*s - '0');
+        if (val > (limit - digit) / 10UL)
+        {
+            return false;
+        }
+        val = val * 10UL + digit;
         s++;
     }
     if (*s != '\0')
@@ -65,8 +71,22 @@ static bool parse_int32(const char *s, int32_t *out)
         return false;
     }
 
-    *out = val * sign;
+    if (neg)
+    {
+        *out = (val == 2147483648UL) ? (-2147483647 - 1) : -(int32_t)val;
+    }
+    else
+    {
+        *out = (int32_t)val;
+    }
     return true;
+}
+
+static int16_t clamp_i32_to_i16(int32_t v, int16_t lo, int16_t hi)
+{
+    if (v < (int32_t)lo) return lo;
+    if (v > (int32_t)hi) return hi;
+    return (int16_t)v;
 }
 
 static bool parse_float(const char *s, float *out)
@@ -189,6 +209,11 @@ void app_protocol_send_stat(void)
                    bsp_track_is_ir_active() ? 1U : 0U,
                    trk->lost ? 1U : 0U);
     (void)bsp_uart_link_write_str(line);
+    (void)snprintf(line, sizeof(line), "SAFE,%u,%u,%u\r\n",
+                   app_car_is_estop_locked() ? 1U : 0U,
+                   (unsigned)bsp_track_get_cal_state(),
+                   (unsigned)app_car_get_stop_reason());
+    (void)bsp_uart_link_write_str(line);
 }
 
 void app_protocol_send_track(void)
@@ -263,6 +288,22 @@ void app_protocol_notify_th_cal_done(bool ok, uint8_t th, uint8_t min_v, uint8_t
     }
 }
 
+void app_protocol_notify_cal_failed(char tag)
+{
+    if (tag == 'W')
+    {
+        (void)bsp_uart_link_write_str("ERR,CAL,W\r\n");
+    }
+    else if (tag == 'B')
+    {
+        (void)bsp_uart_link_write_str("ERR,CAL,B\r\n");
+    }
+    else
+    {
+        (void)bsp_uart_link_write_str("ERR,CAL,ENV\r\n");
+    }
+}
+
 void app_protocol_send_servo(void)
 {
     const app_param_t *p = app_param_get();
@@ -334,7 +375,8 @@ static void handle_line(char *line)
             int32_t spd = 0, ang = 0;
             if (parse_int32(tok[0], &spd) && parse_int32(tok[1], &ang))
             {
-                app_car_remote_csv((int16_t)spd, (int16_t)ang);
+                app_car_remote_csv(clamp_i32_to_i16(spd, -100, 100),
+                                   clamp_i32_to_i16(ang, -45, 45));
             }
         }
         return;
@@ -354,11 +396,35 @@ static void handle_line(char *line)
         return;
     }
 
+    if (strcmp(tok[0], "HB") == 0)
+    {
+        /* 兼容旧桥接固件，但连接心跳不能延长运动指令有效期。 */
+        return;
+    }
+
+    if (strcmp(tok[0], "ARM") == 0 && n == 1U)
+    {
+        (void)bsp_uart_link_write_str(app_car_arm() ? "OK,ARM\r\n" : "ERR,STOP_FIRST\r\n");
+        app_protocol_send_stat();
+        return;
+    }
+
     if (strcmp(tok[0], "MODE") == 0 && n == 2U)
     {
         int32_t m = 0;
         if (parse_int32(tok[1], &m) && m >= 0 && m <= 2)
         {
+            if (m != 0 && app_car_is_estop_locked())
+            {
+                (void)bsp_uart_link_write_str("ERR,LOCKED\r\n");
+                return;
+            }
+            if (m != 0 && (app_car_get_mode() == CAR_MODE_BRAKING ||
+                           bsp_track_get_cal_state() != TRACK_CAL_IDLE))
+            {
+                (void)bsp_uart_link_write_str("ERR,BUSY\r\n");
+                return;
+            }
             app_car_set_mode((app_car_mode_t)m);
             char resp[24];
             (void)snprintf(resp, sizeof(resp), "OK,MODE,%ld\r\n", (long)m);
@@ -431,15 +497,15 @@ static void handle_line(char *line)
         }
         if (strcmp(tok[1], "TRK") == 0)
         {
-            p->track_speed_mms = (int16_t)v;
+            p->track_speed_mms = clamp_i32_to_i16(v, 0, SPEED_LIMIT_MAX_MMS);
         }
         else if (strcmp(tok[1], "REM") == 0)
         {
-            p->remote_max_speed_mms = (int16_t)v;
+            p->remote_max_speed_mms = clamp_i32_to_i16(v, 100, SPEED_LIMIT_MAX_MMS);
         }
         else if (strcmp(tok[1], "TRN") == 0)
         {
-            p->remote_turn_speed_mms = (int16_t)v;
+            p->remote_turn_speed_mms = clamp_i32_to_i16(v, 100, SPEED_LIMIT_MAX_MMS);
         }
         else
         {
@@ -508,6 +574,14 @@ static void handle_line(char *line)
         return;
     }
 
+    if ((strcmp(tok[0], "CAL") == 0 || strcmp(tok[0], "SRV") == 0 ||
+         strcmp(tok[0], "SAVE") == 0 || strcmp(tok[0], "RESET") == 0) &&
+        !app_car_is_stationary())
+    {
+        (void)bsp_uart_link_write_str("ERR,STOP_FIRST\r\n");
+        return;
+    }
+
     if (strcmp(tok[0], "CAL") == 0 && n == 2U)
     {
         if (strcmp(tok[1], "ENV") == 0)
@@ -522,7 +596,7 @@ static void handle_line(char *line)
             app_car_set_manual_mos(true);
             if (!bsp_track_start_white_cal())
             {
-                (void)bsp_uart_link_write_str("ERR,CAL,ENV\r\n");
+                (void)bsp_uart_link_write_str("ERR,CAL,W\r\n");
             }
         }
         else if (strcmp(tok[1], "BLACK") == 0)
@@ -530,7 +604,7 @@ static void handle_line(char *line)
             app_car_set_manual_mos(true);
             if (!bsp_track_start_black_cal())
             {
-                (void)bsp_uart_link_write_str("ERR,CAL,ENV\r\n");
+                (void)bsp_uart_link_write_str("ERR,CAL,B\r\n");
             }
         }
         else if (strcmp(tok[1], "CLEAR") == 0)
@@ -586,6 +660,16 @@ static void handle_line(char *line)
             char tag = tok[2][0];
             if (tok[2][1] == '\0' && (tag == 'L' || tag == 'C' || tag == 'R'))
             {
+                uint16_t left = tag == 'L' ? cur : p->servo_left_us;
+                uint16_t center = tag == 'C' ? cur : p->servo_center_us;
+                uint16_t right = tag == 'R' ? cur : p->servo_right_us;
+                int32_t dl = (int32_t)left - center;
+                int32_t dr = (int32_t)right - center;
+                if (!((dl >= 50 && dr <= -50) || (dl <= -50 && dr >= 50)))
+                {
+                    (void)bsp_uart_link_write_str("ERR,SRV,CAL\r\n");
+                    return;
+                }
                 if (tag == 'L')      p->servo_left_us = cur;
                 else if (tag == 'C') p->servo_center_us = cur;
                 else                 p->servo_right_us = cur;
@@ -657,7 +741,17 @@ static void handle_line(char *line)
 
     if (strcmp(tok[0], "RESET") == 0 && n == 2U && strcmp(tok[1], "PARAM") == 0)
     {
+        /* 恢复控制参数时保留机械限位、红外环境值和阈值。 */
+        app_param_t old = *app_param_get();
         app_param_load_defaults();
+        app_param_t *p = app_param_get_mut();
+        p->servo_left_us = old.servo_left_us;
+        p->servo_center_us = old.servo_center_us;
+        p->servo_right_us = old.servo_right_us;
+        p->track_threshold = old.track_threshold;
+        p->track_black_is_high = old.track_black_is_high;
+        p->track_diff_mode = old.track_diff_mode;
+        memcpy(p->track_env_base, old.track_env_base, sizeof(p->track_env_base));
         app_car_apply_params();
         (void)bsp_uart_link_write_str("OK,RESET\r\n");
         app_protocol_send_params();

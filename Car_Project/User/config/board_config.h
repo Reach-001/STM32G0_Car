@@ -21,14 +21,16 @@
 #define MOTOR_PWM_MAX                   3200
 #define MOTOR_DEADZONE                  100
 
-/* 若实机装车后左右轮正转方向相反，直接将对应宏改为 -1 */
+/* 左右电机镜像对称安装：右侧方向符号取 -1，使双轮 +PWM 均为车体前进方向 */
 #define MOTOR_LEFT_DIR_SIGN             (1)
-#define MOTOR_RIGHT_DIR_SIGN            (1)
+#define MOTOR_RIGHT_DIR_SIGN            (-1)
 
 /* 停止过渡保护：先电子刹车停稳，再释放自由滑行 */
 #define MOTOR_BRAKE_STOP_MS             300U
 /* 遥控模式下持续 0 速超过该时间自动转自由滑行（ms） */
 #define MOTOR_REMOTE_IDLE_COAST_MS      1500U
+/* 遥控模式下通信失联看门狗超时：超过该时间未收到新遥控指令自动刹停（ms） */
+#define MOTOR_REMOTE_TIMEOUT_MS         1000U
 
 /*===========================================================================
  * 2. 编码器与轮系参数 - MD310Z20_7.4V
@@ -44,7 +46,7 @@
 #define WHEEL_DIAMETER_MM               54.0f
 #define WHEEL_CIRCUMFERENCE_MM          (3.1415926f * WHEEL_DIAMETER_MM)
 
-/* 对称安装的左右轮通常有一侧计数反向，实机正转测试时若读数为负可改 -1/1 */
+/* 与 MOTOR_RIGHT_DIR_SIGN=-1 成对匹配：双轮车体前进时测速均为正，保持速度闭环负反馈 */
 #define ENCODER_LEFT_SIGN               (1)
 #define ENCODER_RIGHT_SIGN              (-1)
 

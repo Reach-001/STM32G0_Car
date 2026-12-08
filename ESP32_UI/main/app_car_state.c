@@ -64,7 +64,7 @@ void app_car_state_snapshot(car_state_t *out)
     }
     app_car_state_lock();
     int64_t now = esp_timer_get_time();
-    s_state.stm32_online = (s_state.stm32_last_rx_us > 0) && ((now - s_state.stm32_last_rx_us) < 1500000LL);
+    s_state.stm32_online = (s_state.stm32_last_rx_us > 0) && ((now - s_state.stm32_last_rx_us) < 2500000LL);
     *out = s_state;
     app_car_state_unlock();
 }
