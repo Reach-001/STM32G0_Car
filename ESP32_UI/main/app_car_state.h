@@ -16,6 +16,9 @@ typedef struct
     bool     safety_known;
     uint8_t  cal_state;
     uint8_t  stop_reason;
+    uint8_t  track_lap_done;
+    uint32_t track_run_ms;
+    uint32_t track_last_lap_ms;
     int64_t  stat_last_rx_us;
     uint8_t  mode;                  /* 0=IDLE, 1=REMOTE, 2=TRACK, 3=BRAKING */
     uint16_t bat_mv;
@@ -61,6 +64,8 @@ typedef struct
     float    pid_s[3];
     bool     manual_mos;
     uint16_t tel_period_ms;
+    uint8_t  track_laps;            /* 0=不限圈, 1..99=停止线目标圈数 */
+    int64_t  track_laps_edit_us;    /* 屏端最近一次本地修改圈数时间，防旧遥测帧回写抖动 */
 
     /* 链路、Wi-Fi 与 BLE 状态 */
     int64_t  stm32_last_rx_us;
@@ -71,6 +76,8 @@ typedef struct
     uint8_t  wifi_sta_cnt;
     uint8_t  ws_clients;
     uint32_t ws_rx_cnt;
+    char     wifi_ssid[33];
+    char     wifi_pass[65];
 
     /* 轻提示消息 (来自 STM32 OK/ERR/PONG) */
     uint32_t toast_seq;

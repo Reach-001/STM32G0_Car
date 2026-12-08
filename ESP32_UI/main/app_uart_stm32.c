@@ -53,8 +53,11 @@ static void parse_stm32_line(const char *line)
 
     if (strncmp(line, "SAFE,", 5) == 0)
     {
-        unsigned locked, cal, reason;
-        if (sscanf(line + 5, "%u,%u,%u", &locked, &cal, &reason) == 3)
+        unsigned locked = 0, cal = 0, reason = 0, lap_done = 0, lap_target = 0;
+        unsigned long run_ms = 0, last_lap_ms = 0;
+        int cnt = sscanf(line + 5, "%u,%u,%u,%u,%u,%lu,%lu",
+                         &locked, &cal, &reason, &lap_done, &lap_target, &run_ms, &last_lap_ms);
+        if (cnt >= 3)
         {
             app_car_state_lock();
             car_state_t *st = app_car_state_mut_locked();
@@ -62,6 +65,19 @@ static void parse_stm32_line(const char *line)
             st->estop_locked = locked != 0;
             st->cal_state = (uint8_t)cal;
             st->stop_reason = (uint8_t)reason;
+            if (cnt >= 5)
+            {
+                st->track_lap_done = (uint8_t)lap_done;
+                if (now_us - st->track_laps_edit_us >= 350000LL)
+                {
+                    st->track_laps = (uint8_t)lap_target;
+                }
+            }
+            if (cnt >= 7)
+            {
+                st->track_run_ms = (uint32_t)run_ms;
+                st->track_last_lap_ms = (uint32_t)last_lap_ms;
+            }
             app_car_state_unlock();
         }
         return;
@@ -196,8 +212,9 @@ static void parse_stm32_line(const char *line)
 
     if (strncmp(line, "PARAM,TRK,", 10) == 0)
     {
-        unsigned th, pol, diff, manual_mos, tel_ms;
-        if (sscanf(line + 10, "%u,%u,%u,%u,%u", &th, &pol, &diff, &manual_mos, &tel_ms) == 5)
+        unsigned th = 0, pol = 0, diff = 0, manual_mos = 0, tel_ms = 0, laps = 1;
+        int cnt = sscanf(line + 10, "%u,%u,%u,%u,%u,%u", &th, &pol, &diff, &manual_mos, &tel_ms, &laps);
+        if (cnt >= 5)
         {
             app_car_state_lock();
             car_state_t *st = app_car_state_mut_locked();
@@ -206,6 +223,10 @@ static void parse_stm32_line(const char *line)
             st->track_diff = (uint8_t)diff;
             st->manual_mos = (manual_mos != 0);
             st->tel_period_ms = (uint16_t)tel_ms;
+            if (cnt >= 6)
+            {
+                st->track_laps = (uint8_t)laps;
+            }
             st->stm32_last_rx_us = now_us;
             app_car_state_unlock();
             app_car_state_set_toast("参数已同步");
@@ -422,9 +443,14 @@ static void __attribute__((noreturn)) uart_stm32_task(void *arg)
                     else if (strncmp(line, "SAFE,", 5) == 0)
                     {
                         int64_t now = esp_timer_get_time();
-                        if (strcmp(last_ble_safe, line) != 0 || now - last_ble_safe_us >= 500000LL)
+                        /* 仅前 5 字段（安全/圈数状态）变化立即推送，纯计时变化按 2Hz 节流防 BLE 拥塞 */
+                        char key[36];
+                        unsigned a = 0, b = 0, c = 0, d = 0, e = 0;
+                        int n5 = sscanf(line + 5, "%u,%u,%u,%u,%u", &a, &b, &c, &d, &e);
+                        snprintf(key, sizeof(key), "%d:%u,%u,%u,%u,%u", n5, a, b, c, d, e);
+                        if (strcmp(last_ble_safe, key) != 0 || now - last_ble_safe_us >= 500000LL)
                         {
-                            snprintf(last_ble_safe, sizeof(last_ble_safe), "%s", line);
+                            snprintf(last_ble_safe, sizeof(last_ble_safe), "%s", key);
                             last_ble_safe_us = now;
                             app_ble_bridge_notify_text(fwd);
                         }

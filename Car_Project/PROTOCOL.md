@@ -27,6 +27,7 @@
 | `TRK,TH,<0..255>\r\n` | `OK,TRK\r\n` | 设置 8 路循迹黑白阈值 |
 | `TRK,POL,<0\|1>\r\n` | `OK,TRK\r\n` | 设置黑线极性：`0`=黑线值低（默认，适配 DP-IRP8307），`1`=黑线值高 |
 | `TRK,DIFF,<0\|1>\r\n` | `OK,TRK\r\n` | 扣环境底噪开关：`1`=开启（`max(0, lit - env_base[i])`），`0`=直采原值 |
+| `TRK,LAPS,<0..99>\r\n` | `OK,TRK\r\n` | 设置巡线停止线目标圈数：`0`=不限圈（关闭停止线停车），`1..99`=过停止线（8 路全黑）满 N 圈后刹停，默认 `1` |
 | `CAL,ENV\r\n` | `ENV,...` + `OK,CAL,ENV\r\n`（或 `ERR,CAL,ENV\r\n`） | 一键自动环境光校准：STM32 自动关灯 20 ms 后各路连采 16 次求均值 `env_base[0..7]`，再自动开灯实时扣除 |
 | `CAL,WHITE\r\n` | `OK,CAL,W,<val>\r\n`（若黑底已采则紧跟 `OK,CAL,TH,<th>,<min>,<max>\r\n`） | 传感器放在白底上，连采 16 帧取中间 6 路均值记为白底参考值；黑白均采完自动定阈值 |
 | `CAL,BLACK\r\n` | `OK,CAL,B,<val>\r\n`（若白底已采则紧跟 `OK,CAL,TH,<th>,<min>,<max>\r\n`） | 传感器放在黑底或黑线上，连采 16 帧取最暗 2 路均值记为黑底参考值；黑白均采完自动定阈值 |
@@ -103,7 +104,7 @@ PARAM,PID,L,<kp>,<ki>,<kd>\r\n
 PARAM,PID,R,<kp>,<ki>,<kd>\r\n
 PARAM,PID,S,<kp>,<ki>,<kd>\r\n
 ENV,<e0>,<e1>,<e2>,<e3>,<e4>,<e5>,<e6>,<e7>\r\n
-PARAM,TRK,<th>,<pol>,<diff>,<manual_mos>,<tel_ms>\r\n
+PARAM,TRK,<th>,<pol>,<diff>,<manual_mos>,<tel_ms>,<laps>\r\n
 ```
 
 
@@ -123,11 +124,12 @@ PARAM,TRK,<th>,<pol>,<diff>,<manual_mos>,<tel_ms>\r\n
 每次 `GET,STAT` 和周期遥测在 `STAT` 后追加：
 
 ```text
-SAFE,<locked>,<cal_state>,<stop_reason>\r\n
+SAFE,<locked>,<cal_state>,<stop_reason>,<lap_done>,<lap_target>,<run_ms>,<last_lap_ms>\r\n
 ```
 
 `locked` 为 0/1；`cal_state` 为 0=空闲、1=环境光、2=白底、3=黑底采样。
-`stop_reason` 为 0=无、1=主动停止、2=急停、3=遥控输入超时、4=连续丢线、5=循迹传感器异常。该原因保留到下次启动，便于排障；解除锁定本身不启动。
+`stop_reason` 为 0=无、1=主动停止、2=急停、3=遥控输入超时、4=连续丢线、5=循迹传感器异常、6=到达停止线（完成圈数）。该原因保留到下次启动，便于排障；解除锁定本身不启动。
+`lap_done` 为本次巡线已完成圈数，`lap_target` 为当前目标圈数（`0` 表示不限圈），`run_ms` 为本次巡线实时/总用时（ms），`last_lap_ms` 为最近完成一圈用时（ms）。
 
 KEY3 产生锁定急停；锁定后第一次短按 KEY1 只解除锁定，第二次短按才启动巡线。
 

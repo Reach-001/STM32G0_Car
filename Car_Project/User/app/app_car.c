@@ -27,6 +27,17 @@ static uint32_t       s_remote_last_rx_ms = 0U;
 static bool           s_remote_is_zero = true;
 static uint16_t       s_track_lost_cnt = 0U;
 static int16_t        s_track_last_error = 0;
+static uint8_t        s_track_last_mask = 0U;
+static bool           s_track_outer_lost = false;
+static uint8_t        s_track_lap_count = 0U;
+static bool           s_stopline_armed = false;
+static uint16_t       s_stopline_cooldown_ms = 0U;
+static uint16_t       s_stopline_clear_ms = 0U;
+static uint16_t       s_stopline_hit_ms = 0U;
+static uint32_t       s_track_start_ms = 0U;
+static uint32_t       s_track_lap_start_ms = 0U;
+static uint32_t       s_track_elapsed_ms = 0U;
+static uint32_t       s_track_last_lap_ms = 0U;
 
 static void car_sync_ir_state(void)
 {
@@ -70,6 +81,17 @@ void app_car_init(void)
     s_remote_last_rx_ms = 0U;
     s_track_lost_cnt = 0U;
     s_track_last_error = 0;
+    s_track_last_mask = 0U;
+    s_track_outer_lost = false;
+    s_track_lap_count = 0U;
+    s_stopline_armed = false;
+    s_stopline_cooldown_ms = 0U;
+    s_stopline_clear_ms = 0U;
+    s_stopline_hit_ms = 0U;
+    s_track_start_ms = 0U;
+    s_track_lap_start_ms = 0U;
+    s_track_elapsed_ms = 0U;
+    s_track_last_lap_ms = 0U;
 
     app_car_apply_params();
     bsp_servo_set_ratio(0);
@@ -79,6 +101,10 @@ void app_car_init(void)
 
 void app_car_stop_with_brake(void)
 {
+    if (s_mode == CAR_MODE_TRACK)
+    {
+        s_track_elapsed_ms = (uint32_t)(app_scheduler_get_ms() - s_track_start_ms);
+    }
     s_stop_reason = 1U;
     app_control_reset();
     if (s_mode == CAR_MODE_IDLE)
@@ -100,9 +126,37 @@ uint8_t app_car_get_stop_reason(void)
     return s_stop_reason;
 }
 
+uint8_t app_car_get_lap_count(void)
+{
+    return s_track_lap_count;
+}
+
+uint32_t app_car_get_track_elapsed_ms(void)
+{
+    if (s_mode == CAR_MODE_TRACK)
+    {
+        return (uint32_t)(app_scheduler_get_ms() - s_track_start_ms);
+    }
+    return s_track_elapsed_ms;
+}
+
+uint32_t app_car_get_last_lap_ms(void)
+{
+    return s_track_last_lap_ms;
+}
+
 bool app_car_is_estop_locked(void)
 {
     return s_estop_locked;
+}
+
+bool app_car_is_track_lost(void)
+{
+    if (s_mode == CAR_MODE_TRACK)
+    {
+        return s_track_outer_lost;
+    }
+    return bsp_track_get_data()->lost;
 }
 
 bool app_car_is_stationary(void)
@@ -159,6 +213,10 @@ void app_car_set_mode(app_car_mode_t mode)
 
     if (mode == CAR_MODE_REMOTE)
     {
+        if (s_mode == CAR_MODE_TRACK)
+        {
+            s_track_elapsed_ms = (uint32_t)(app_scheduler_get_ms() - s_track_start_ms);
+        }
         if (s_mode != CAR_MODE_REMOTE)
         {
             app_control_reset();
@@ -174,9 +232,23 @@ void app_car_set_mode(app_car_mode_t mode)
 
     if (mode == CAR_MODE_TRACK)
     {
+        /* 已在巡线中再次收到 MODE,2 时保持原状态，防止清零圈数与计时 */
+        if (s_mode == CAR_MODE_TRACK) return;
+        uint32_t now = app_scheduler_get_ms();
         app_control_reset();
         s_track_lost_cnt = 0U;
         s_track_last_error = 0;
+        s_track_last_mask = 0U;
+        s_track_outer_lost = false;
+        s_track_lap_count = 0U;
+        s_stopline_armed = false;
+        s_stopline_cooldown_ms = TRACK_STOPLINE_START_SETTLE_MS;
+        s_stopline_clear_ms = 0U;
+        s_stopline_hit_ms = 0U;
+        s_track_start_ms = now;
+        s_track_lap_start_ms = now;
+        s_track_elapsed_ms = 0U;
+        s_track_last_lap_ms = 0U;
         s_stop_reason = 0U;
         s_mode = CAR_MODE_TRACK;
         car_sync_ir_state();
@@ -217,6 +289,10 @@ void app_car_remote_csv(int16_t speed_pct, int16_t angle_deg)
 
     if (s_mode != CAR_MODE_REMOTE)
     {
+        if (s_mode == CAR_MODE_TRACK)
+        {
+            s_track_elapsed_ms = (uint32_t)(now - s_track_start_ms);
+        }
         app_control_reset();
         s_stop_reason = 0U;
         s_mode = CAR_MODE_REMOTE;
@@ -368,22 +444,41 @@ static void car_task_control_10ms(void)
 
             if (trk->lost)
             {
-                s_track_lost_cnt++;
-                if (s_track_lost_cnt >= TRACK_LOST_MAX_COUNT)
+                bool in_center_gap = (s_track_last_mask == 0U) ||
+                                     (((s_track_last_mask & TRACK_OUTER_SENSORS_MASK) == 0U) &&
+                                      ((s_track_last_mask & TRACK_CENTER_SENSORS_MASK) != 0U)) ||
+                                     (s_track_last_error > -TRACK_CENTER_GAP_ERR_MAX &&
+                                      s_track_last_error < TRACK_CENTER_GAP_ERR_MAX);
+                if (in_center_gap)
                 {
-                    app_car_stop_with_brake();
-                    s_stop_reason = 4U;
-                    app_protocol_send_stat();
-                    app_control_update_10ms(false);
-                    break;
+                    /* 窄黑线位于中间 CH3/CH4 缝隙 (000[]000)：对正直行，不触发丢线保护，不沿用旧偏差画龙 */
+                    s_track_lost_cnt = 0U;
+                    s_track_outer_lost = false;
+                    app_control_compute_track_targets(0);
                 }
-                /* 短时丢线沿用上次偏差方向寻回 */
-                app_control_compute_track_targets(s_track_last_error);
+                else
+                {
+                    /* 上次在两侧传感器压线后全白：外侧丢线或前排 CH0/CH7 到后排 CH1/CH6 急弯过渡 */
+                    s_track_outer_lost = true;
+                    s_track_lost_cnt++;
+                    if (s_track_lost_cnt >= TRACK_LOST_MAX_COUNT)
+                    {
+                        app_car_stop_with_brake();
+                        s_stop_reason = 4U;
+                        app_protocol_send_stat();
+                        app_control_update_10ms(false);
+                        break;
+                    }
+                    /* 沿用上次外侧偏差方向寻回黑线 */
+                    app_control_compute_track_targets(s_track_last_error);
+                }
             }
             else
             {
                 s_track_lost_cnt = 0U;
+                s_track_outer_lost = false;
                 s_track_last_error = trk->error;
+                s_track_last_mask = trk->mask;
                 app_control_compute_track_targets(trk->error);
             }
 
@@ -427,6 +522,87 @@ static void car_task_led_100ms(void)
     }
 }
 
+static void car_track_stopline_step_1ms(void)
+{
+    if (s_mode != CAR_MODE_TRACK)
+    {
+        return;
+    }
+
+    const bsp_track_data_t *trk = bsp_track_get_data();
+    if (!trk->ready)
+    {
+        return;
+    }
+
+    /* 同步在 1ms 步进层记录最近一次压线状态，避免 4ms 采样在 10ms 控制周期之间漏掉 CH3/CH4 过渡帧 */
+    if (!trk->lost)
+    {
+        s_track_last_error = trk->error;
+        s_track_last_mask = trk->mask;
+    }
+
+    const app_param_t *p = app_param_get();
+    if (p->track_laps == 0U)
+    {
+        return;
+    }
+
+    bool on_stopline = ((trk->mask & TRACK_STOP_LINE_MASK) == TRACK_STOP_LINE_MASK);
+    if (!s_stopline_armed)
+    {
+        s_stopline_hit_ms = 0U;
+        if (s_stopline_cooldown_ms > 0U)
+        {
+            s_stopline_cooldown_ms--;
+            return;
+        }
+        if (!on_stopline)
+        {
+            if (++s_stopline_clear_ms >= TRACK_STOPLINE_CLEAR_MS)
+            {
+                s_stopline_armed = true;
+                s_stopline_clear_ms = 0U;
+            }
+        }
+        else
+        {
+            s_stopline_clear_ms = 0U;
+        }
+        return;
+    }
+
+    if (on_stopline)
+    {
+        if (++s_stopline_hit_ms >= TRACK_STOPLINE_CONFIRM_MS)
+        {
+            uint32_t now = app_scheduler_get_ms();
+            s_track_last_lap_ms = (uint32_t)(now - s_track_lap_start_ms);
+            s_track_lap_start_ms = now;
+            if (s_track_lap_count < TRACK_LAPS_MAX)
+            {
+                s_track_lap_count++;
+            }
+            s_stopline_armed = false;
+            s_stopline_hit_ms = 0U;
+            s_stopline_clear_ms = 0U;
+            s_stopline_cooldown_ms = TRACK_STOPLINE_COOLDOWN_MS;
+
+            if (s_track_lap_count >= p->track_laps)
+            {
+                app_car_stop_with_brake();
+                s_track_elapsed_ms = (uint32_t)(now - s_track_start_ms);
+                s_stop_reason = 6U;
+            }
+            app_protocol_send_stat();
+        }
+    }
+    else
+    {
+        s_stopline_hit_ms = 0U;
+    }
+}
+
 void app_car_poll(void)
 {
     /* 1. 串口协议解析每循环执行，保证遥控零延迟 */
@@ -437,6 +613,7 @@ void app_car_poll(void)
     {
         g_sched_flags.track_1ms = 0U;
         bsp_track_step_1ms();
+        car_track_stopline_step_1ms();
 
         bsp_track_cal_event_t evt;
         if (bsp_track_pop_cal_event(&evt))

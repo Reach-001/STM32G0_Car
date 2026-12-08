@@ -13,6 +13,7 @@
 #include "app_ui.h"
 #include "app_car_state.h"
 #include "app_uart_stm32.h"
+#include "app_web_server.h"
 #include "board_pins.h"
 #include "bsp_display.h"
 #include "bsp_touch.h"
@@ -73,6 +74,12 @@ static lv_obj_t *s_home_vl_bar = NULL;
 static lv_obj_t *s_home_vr_bar = NULL;
 static lv_obj_t *s_home_err_bar = NULL;
 static lv_obj_t *s_home_err_lbl = NULL;
+static lv_obj_t *s_home_time_lbl = NULL;
+static lv_obj_t *s_home_lap_lbl = NULL;
+static lv_obj_t *s_home_track_btn = NULL;
+static lv_obj_t *s_home_track_lbl = NULL;
+static lv_obj_t *s_home_aux_btn = NULL;
+static lv_obj_t *s_home_aux_lbl = NULL;
 
 /* Page 1: 循迹监测 */
 static lv_obj_t *s_trk_bars[8] = {NULL};
@@ -113,14 +120,34 @@ static lv_obj_t *s_tune_row_name[3] = {NULL};
 static lv_obj_t *s_tune_row_val[3] = {NULL};
 static lv_obj_t *s_tune_row_minus[3] = {NULL};
 static lv_obj_t *s_tune_row_plus[3] = {NULL};
+static lv_obj_t *s_tune_copy_btn = NULL;
 
-/* Page 3: 系统 */
+/* Page 4: 系统 */
 static lv_obj_t *s_sys_ble_lbl = NULL;
 static lv_obj_t *s_sys_pkt_lbl = NULL;
 static lv_obj_t *s_sys_bat_lbl = NULL;
 static lv_obj_t *s_sys_bl_lbl = NULL;
 static lv_obj_t *s_sys_tel_btns[3] = {NULL};
 static lv_obj_t *s_sys_tel_lbls[3] = {NULL};
+
+/* Wi-Fi 热点设置子页（单输入框 + 5列超大按键分页键盘） */
+static lv_obj_t *s_wifi_page = NULL;
+static lv_obj_t *s_wifi_tab_btns[2] = {NULL};
+static lv_obj_t *s_wifi_tab_lbls[2] = {NULL};
+static lv_obj_t *s_wifi_ta = NULL;
+static lv_obj_t *s_wifi_kb_mtx = NULL;
+static uint8_t   s_wifi_field = 0;   /* 0=改名称, 1=改密码 */
+static uint8_t   s_wifi_kb_mode = 0; /* 0=123, 1=a-m, 2=n-z, 3=A-M, 4=N-Z */
+static char      s_wifi_edit_ssid[33];
+static char      s_wifi_edit_pass[65];
+
+/* 扫码连接二维码子页（支持 Wi-Fi 自动连接码 + 网页地址码） */
+static lv_obj_t *s_qr_page = NULL;
+static lv_obj_t *s_qr_obj = NULL;
+static lv_obj_t *s_qr_info_lbl = NULL;
+static lv_obj_t *s_qr_tab_btns[2] = {NULL};
+static lv_obj_t *s_qr_tab_lbls[2] = {NULL};
+static uint8_t   s_qr_mode = 0; /* 0=Wi-Fi连接码, 1=网页地址码 */
 
 /* 本地缓存快照 */
 static car_state_t s_ui_cache;
@@ -269,6 +296,14 @@ static void select_page(uint8_t idx)
     {
         lv_obj_add_flag(s_cal_page, LV_OBJ_FLAG_HIDDEN);
     }
+    if (s_wifi_page != NULL)
+    {
+        lv_obj_add_flag(s_wifi_page, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_qr_page != NULL)
+    {
+        lv_obj_add_flag(s_qr_page, LV_OBJ_FLAG_HIDDEN);
+    }
     s_cal_visible = false;
     s_active_page = idx;
 
@@ -330,12 +365,27 @@ static void home_mode_cb(lv_event_t *e)
     }
     else if (mode == -2)
     {
-        confirm_action(2);
+        car_state_t st;
+        app_car_state_snapshot(&st);
+        if (st.estop_locked)
+        {
+            confirm_action(2);
+        }
+        else
+        {
+            app_uart_stm32_send_fmt("MODE,0\r\n");
+        }
     }
     else
     {
         car_state_t st;
         app_car_state_snapshot(&st);
+        if (mode == 2 && st.mode == 2)
+        {
+            /* 巡线中再次点击主按钮：正常刹停回待机，不锁急停 */
+            app_uart_stm32_send_fmt("MODE,0\r\n");
+            return;
+        }
         if (mode != 0 && (!st.stm32_online || !st.safety_known || st.estop_locked || st.cal_state != 0))
         {
             show_toast("请检查主控并解除急停");
@@ -408,8 +458,8 @@ static void update_th_visual(uint8_t th)
     snprintf(buf, sizeof(buf), "%u", (unsigned)th);
     lv_label_set_text(s_trk_th_val_lbl, buf);
 
-    /* 柱状图区域 y=20..82 (高度 62px), 0 在底部 y=82, 255 在顶部 y=20 */
-    int32_t line_y = 82 - ((int32_t)th * 62) / 255;
+    /* 柱状图区域 y=20..72 (高度 52px), 0 在底部 y=72, 255 在顶部 y=20 */
+    int32_t line_y = 72 - ((int32_t)th * 52) / 255;
     lv_obj_set_y(s_trk_th_line, line_y);
 }
 
@@ -556,7 +606,7 @@ static void srv_test_cb(lv_event_t *e)
 static void refresh_tune_labels(const car_state_t *st)
 {
     static const char *names[4][3] = {
-        { "巡线速度", "遥控上限", "" },
+        { "巡线速度", "遥控上限", "巡线圈数" },
         { "左轮 Kp",  "左轮 Ki",  "左轮 Kd"  },
         { "右轮 Kp",  "右轮 Ki",  "右轮 Kd"  },
         { "转向 Kp",  "转向 Ki",  "转向 Kd"  },
@@ -565,23 +615,28 @@ static void refresh_tune_labels(const car_state_t *st)
 
     for (int i = 0; i < 3; i++)
     {
-        bool hide_row = (s_tune_tab == 0 && i == 2);
         lv_obj_t *row_objs[4] = {
             s_tune_row_name[i], s_tune_row_minus[i], s_tune_row_val[i], s_tune_row_plus[i]
         };
         for (int k = 0; k < 4; k++)
         {
             if (row_objs[k] == NULL) continue;
-            if (hide_row) lv_obj_add_flag(row_objs[k], LV_OBJ_FLAG_HIDDEN);
-            else          lv_obj_remove_flag(row_objs[k], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(row_objs[k], LV_OBJ_FLAG_HIDDEN);
         }
-        if (hide_row) continue;
 
         lv_label_set_text(s_tune_row_name[i], names[s_tune_tab][i]);
         if (s_tune_tab == 0)
         {
-            int val = (i == 0) ? st->track_speed_mms : st->remote_max_mms;
-            snprintf(vbuf, sizeof(vbuf), "%d mm/s", val);
+            if (i == 2)
+            {
+                if (st->track_laps == 0) snprintf(vbuf, sizeof(vbuf), "不限");
+                else                     snprintf(vbuf, sizeof(vbuf), "%u 圈", (unsigned)st->track_laps);
+            }
+            else
+            {
+                int val = (i == 0) ? st->track_speed_mms : st->remote_max_mms;
+                snprintf(vbuf, sizeof(vbuf), "%d mm/s", val);
+            }
         }
         else
         {
@@ -599,6 +654,12 @@ static void select_tune_tab(uint8_t tab)
     {
         lv_obj_set_style_bg_color(s_tune_tab_btns[i], (i == tab) ? C_MINT : C_MINT_SOFT, 0);
         lv_obj_set_style_text_color(s_tune_tab_lbls[i], (i == tab) ? lv_color_white() : C_TEXT, 0);
+    }
+    if (s_tune_copy_btn != NULL)
+    {
+        /* 仅在左/右轮 PID 页显示「左->右」复制按钮，避免在速度/转向页产生歧义 */
+        if (tab == 1 || tab == 2) lv_obj_remove_flag(s_tune_copy_btn, LV_OBJ_FLAG_HIDDEN);
+        else                      lv_obj_add_flag(s_tune_copy_btn, LV_OBJ_FLAG_HIDDEN);
     }
     car_state_t st;
     app_car_state_snapshot(&st);
@@ -623,21 +684,29 @@ static void tune_step_cb(lv_event_t *e)
 
     if (s_tune_tab == 0)
     {
-        if (row >= 2)
+        if (row == 2)
         {
+            int v = (int)st->track_laps + dir;
+            if (v < 0) v = 0;
+            if (v > 99) v = 99;
+            st->track_laps = (uint8_t)v;
+            st->track_laps_edit_us = esp_timer_get_time();
             app_car_state_unlock();
-            return;
+            app_uart_stm32_send_fmt("TRK,LAPS,%d\r\n", v);
         }
-        int16_t *field = (row == 0) ? &st->track_speed_mms : &st->remote_max_mms;
-        int v = (int)(*field) + dir * 20;
-        int lo = (row == 0) ? 0 : 100;
-        if (v < lo) v = lo;
-        if (v > 1100) v = 1100;
-        *field = (int16_t)v;
+        else
+        {
+            int16_t *field = (row == 0) ? &st->track_speed_mms : &st->remote_max_mms;
+            int v = (int)(*field) + dir * 20;
+            int lo = (row == 0) ? 0 : 100;
+            if (v < lo) v = lo;
+            if (v > 1100) v = 1100;
+            *field = (int16_t)v;
 
-        const char *tag = (row == 0) ? "TRK" : "REM";
-        app_car_state_unlock();
-        app_uart_stm32_send_fmt("SPD,%s,%d\r\n", tag, v);
+            const char *tag = (row == 0) ? "TRK" : "REM";
+            app_car_state_unlock();
+            app_uart_stm32_send_fmt("SPD,%s,%d\r\n", tag, v);
+        }
     }
     else
     {
@@ -718,6 +787,304 @@ static void sys_action_cb(lv_event_t *e)
     {
         confirm_action(1);
     }
+}
+
+/* ----------------- Wi-Fi 热点自定义子页回调（5列超大按键分页键盘） ----------------- */
+static const char * const s_kb_map_num[] = {
+    "1", "2", "3", "4", "5", "\n",
+    "6", "7", "8", "9", "0", "\n",
+    "_", "-", ".", "@", LV_SYMBOL_BACKSPACE, "\n",
+    "a-m", "n-z", "默认", "完成", ""
+};
+static const char * const s_kb_map_lc1[] = {
+    "a", "b", "c", "d", "e", "\n",
+    "f", "g", "h", "i", "j", "\n",
+    "k", "l", "m", "_", LV_SYMBOL_BACKSPACE, "\n",
+    "123", "n-z", "大写", "完成", ""
+};
+static const char * const s_kb_map_lc2[] = {
+    "n", "o", "p", "q", "r", "\n",
+    "s", "t", "u", "v", "w", "\n",
+    "x", "y", "z", "-", LV_SYMBOL_BACKSPACE, "\n",
+    "123", "a-m", "大写", "完成", ""
+};
+static const char * const s_kb_map_uc1[] = {
+    "A", "B", "C", "D", "E", "\n",
+    "F", "G", "H", "I", "J", "\n",
+    "K", "L", "M", "_", LV_SYMBOL_BACKSPACE, "\n",
+    "123", "N-Z", "小写", "完成", ""
+};
+static const char * const s_kb_map_uc2[] = {
+    "N", "O", "P", "Q", "R", "\n",
+    "S", "T", "U", "V", "W", "\n",
+    "X", "Y", "Z", "-", LV_SYMBOL_BACKSPACE, "\n",
+    "123", "A-M", "小写", "完成", ""
+};
+static const char * const * const s_kb_maps[5] = {
+    s_kb_map_num, s_kb_map_lc1, s_kb_map_lc2, s_kb_map_uc1, s_kb_map_uc2
+};
+
+static void wifi_set_kb_mode(uint8_t mode)
+{
+    if (mode >= 5 || s_wifi_kb_mtx == NULL) return;
+    s_wifi_kb_mode = mode;
+    lv_buttonmatrix_set_map(s_wifi_kb_mtx, s_kb_maps[mode]);
+}
+
+static void wifi_stash_current_field(void)
+{
+    if (s_wifi_ta == NULL) return;
+    const char *txt = lv_textarea_get_text(s_wifi_ta);
+    if (s_wifi_field == 0)
+    {
+        strncpy(s_wifi_edit_ssid, txt, sizeof(s_wifi_edit_ssid) - 1);
+        s_wifi_edit_ssid[sizeof(s_wifi_edit_ssid) - 1] = '\0';
+    }
+    else
+    {
+        strncpy(s_wifi_edit_pass, txt, sizeof(s_wifi_edit_pass) - 1);
+        s_wifi_edit_pass[sizeof(s_wifi_edit_pass) - 1] = '\0';
+    }
+}
+
+static void wifi_select_field(uint8_t field, bool stash_prev)
+{
+    if (s_wifi_ta == NULL) return;
+    if (stash_prev)
+    {
+        wifi_stash_current_field();
+    }
+    s_wifi_field = (field != 0) ? 1 : 0;
+
+    for (uint8_t i = 0; i < 2; i++)
+    {
+        bool act = (i == s_wifi_field);
+        lv_obj_set_style_bg_color(s_wifi_tab_btns[i], act ? C_BLUE : C_MINT_SOFT, 0);
+        lv_obj_set_style_text_color(s_wifi_tab_lbls[i], act ? lv_color_white() : C_TEXT, 0);
+    }
+
+    if (s_wifi_field == 0)
+    {
+        lv_textarea_set_max_length(s_wifi_ta, CAR_WIFI_SSID_MAX_LEN);
+        lv_textarea_set_placeholder_text(s_wifi_ta, "热点名: 1-24位英文数字");
+        lv_textarea_set_text(s_wifi_ta, s_wifi_edit_ssid);
+    }
+    else
+    {
+        lv_textarea_set_max_length(s_wifi_ta, CAR_WIFI_PASS_MAX_LEN);
+        lv_textarea_set_placeholder_text(s_wifi_ta, "密码: 留空或8-24位");
+        lv_textarea_set_text(s_wifi_ta, s_wifi_edit_pass);
+    }
+    lv_obj_add_state(s_wifi_ta, LV_STATE_FOCUSED);
+    /* 默认打开大数字键，方便直接给 Reach_Car 加编号或输数字密码 */
+    wifi_set_kb_mode(0);
+}
+
+static void set_wifi_page_visible(bool visible)
+{
+    if (s_wifi_page == NULL) return;
+    if (visible)
+    {
+        car_state_t st;
+        app_car_state_snapshot(&st);
+        strncpy(s_wifi_edit_ssid, st.wifi_ssid, sizeof(s_wifi_edit_ssid) - 1);
+        s_wifi_edit_ssid[sizeof(s_wifi_edit_ssid) - 1] = '\0';
+        strncpy(s_wifi_edit_pass, st.wifi_pass, sizeof(s_wifi_edit_pass) - 1);
+        s_wifi_edit_pass[sizeof(s_wifi_edit_pass) - 1] = '\0';
+        wifi_select_field(0, false);
+        lv_obj_remove_flag(s_wifi_page, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_wifi_page);
+    }
+    else
+    {
+        lv_obj_add_flag(s_wifi_page, LV_OBJ_FLAG_HIDDEN);
+    }
+    s_cache_valid = false;
+}
+
+static void sys_open_wifi_cb(lv_event_t *e)
+{
+    (void)e;
+    set_wifi_page_visible(true);
+}
+
+static void wifi_tab_cb(lv_event_t *e)
+{
+    uint8_t field = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    wifi_select_field(field, true);
+}
+
+static void wifi_save_and_close(void)
+{
+    wifi_stash_current_field();
+
+    car_state_t st;
+    app_car_state_snapshot(&st);
+    if (st.stm32_online && st.mode != 0)
+    {
+        show_toast("请先停车再修改热点");
+        return;
+    }
+
+    /* 等待在途 SPI LCD DMA 完成再写 NVS Flash，避免关 Cache 期间触发 SPI 完成回调 */
+    bsp_display_wait_flush_done();
+
+    char err[48] = {0};
+    if (!app_web_server_set_ap_config(s_wifi_edit_ssid, s_wifi_edit_pass, err, sizeof(err)))
+    {
+        show_toast(err[0] ? err : "热点设置无效");
+        return;
+    }
+
+    set_wifi_page_visible(false);
+    show_toast("热点已更新并掉电保存");
+}
+
+static void wifi_btn_cb(lv_event_t *e)
+{
+    int act = (int)(intptr_t)lv_event_get_user_data(e);
+    if (act == 0)
+    {
+        set_wifi_page_visible(false);
+    }
+    else if (act == 1)
+    {
+        wifi_save_and_close();
+    }
+    else if (act == 2)
+    {
+        lv_textarea_set_text(s_wifi_ta, "");
+    }
+}
+
+static void wifi_kb_mtx_cb(lv_event_t *e)
+{
+    lv_obj_t *mtx = lv_event_get_target(e);
+    uint32_t id = lv_buttonmatrix_get_selected_button(mtx);
+    if (id == LV_BUTTONMATRIX_BUTTON_NONE) return;
+    const char *txt = lv_buttonmatrix_get_button_text(mtx, id);
+    if (txt == NULL) return;
+
+    if (strcmp(txt, "123") == 0)      { wifi_set_kb_mode(0); return; }
+    if (strcmp(txt, "a-m") == 0)      { wifi_set_kb_mode(1); return; }
+    if (strcmp(txt, "n-z") == 0)      { wifi_set_kb_mode(2); return; }
+    if (strcmp(txt, "A-M") == 0)      { wifi_set_kb_mode(3); return; }
+    if (strcmp(txt, "N-Z") == 0)      { wifi_set_kb_mode(4); return; }
+    if (strcmp(txt, "大写") == 0)     { wifi_set_kb_mode(s_wifi_kb_mode == 2 ? 4 : 3); return; }
+    if (strcmp(txt, "小写") == 0)     { wifi_set_kb_mode(s_wifi_kb_mode == 4 ? 2 : 1); return; }
+    if (strcmp(txt, "默认") == 0)
+    {
+        strncpy(s_wifi_edit_ssid, CAR_WIFI_AP_SSID, sizeof(s_wifi_edit_ssid) - 1);
+        strncpy(s_wifi_edit_pass, CAR_WIFI_AP_PASS, sizeof(s_wifi_edit_pass) - 1);
+        lv_textarea_set_text(s_wifi_ta, s_wifi_field == 0 ? s_wifi_edit_ssid : s_wifi_edit_pass);
+        show_toast("已填默认热点，点保存生效");
+        return;
+    }
+    if (strcmp(txt, "完成") == 0)
+    {
+        wifi_save_and_close();
+        return;
+    }
+    if (strcmp(txt, LV_SYMBOL_BACKSPACE) == 0)
+    {
+        lv_textarea_delete_char(s_wifi_ta);
+        return;
+    }
+    lv_textarea_add_text(s_wifi_ta, txt);
+}
+
+/* ----------------- 扫码连接二维码子页回调 ----------------- */
+static size_t qr_escape_wifi_field(const char *src, char *dst, size_t dst_sz)
+{
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 2 < dst_sz; i++)
+    {
+        char c = src[i];
+        if (c == '\\' || c == ';' || c == ',' || c == ':' || c == '"')
+        {
+            dst[j++] = '\\';
+        }
+        dst[j++] = c;
+    }
+    dst[j] = '\0';
+    return j;
+}
+
+static void qr_refresh_content(uint8_t mode)
+{
+    if (s_qr_obj == NULL || s_qr_info_lbl == NULL) return;
+    s_qr_mode = (mode != 0) ? 1 : 0;
+
+    lv_obj_set_style_bg_color(s_qr_tab_btns[0], (s_qr_mode == 0) ? C_MINT : C_MINT_SOFT, 0);
+    lv_obj_set_style_text_color(s_qr_tab_lbls[0], (s_qr_mode == 0) ? lv_color_white() : C_TEXT, 0);
+    lv_obj_set_style_bg_color(s_qr_tab_btns[1], (s_qr_mode == 1) ? C_BLUE : C_MINT_SOFT, 0);
+    lv_obj_set_style_text_color(s_qr_tab_lbls[1], (s_qr_mode == 1) ? lv_color_white() : C_TEXT, 0);
+
+    car_state_t st;
+    app_car_state_snapshot(&st);
+    const char *ssid = st.wifi_ssid[0] ? st.wifi_ssid : CAR_WIFI_AP_SSID;
+    const char *pass = st.wifi_pass;
+
+    if (s_qr_mode == 0)
+    {
+        char esc_s[64], esc_p[64], payload[160];
+        qr_escape_wifi_field(ssid, esc_s, sizeof(esc_s));
+        qr_escape_wifi_field(pass, esc_p, sizeof(esc_p));
+        if (pass[0] == '\0')
+        {
+            snprintf(payload, sizeof(payload), "WIFI:T:nopass;S:%s;;", esc_s);
+        }
+        else
+        {
+            snprintf(payload, sizeof(payload), "WIFI:T:WPA;S:%s;P:%s;;", esc_s, esc_p);
+        }
+        (void)lv_qrcode_update(s_qr_obj, payload, (uint32_t)strlen(payload));
+
+        char info[160];
+        snprintf(info, sizeof(info), "名称:%s\n密码:%s\n手机相机扫码连网",
+                 ssid, pass[0] ? pass : "无密码");
+        lv_label_set_text(s_qr_info_lbl, info);
+    }
+    else
+    {
+        static const char *url = "http://192.168.4.1";
+        (void)lv_qrcode_update(s_qr_obj, url, (uint32_t)strlen(url));
+        lv_label_set_text(s_qr_info_lbl, "http://192.168.4.1\n连上热点后再扫码\n打开网页控制台");
+    }
+}
+
+static void set_qr_page_visible(bool visible)
+{
+    if (s_qr_page == NULL) return;
+    if (visible)
+    {
+        qr_refresh_content(0);
+        lv_obj_remove_flag(s_qr_page, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_qr_page);
+    }
+    else
+    {
+        lv_obj_add_flag(s_qr_page, LV_OBJ_FLAG_HIDDEN);
+    }
+    s_cache_valid = false;
+}
+
+static void sys_open_qr_cb(lv_event_t *e)
+{
+    (void)e;
+    set_qr_page_visible(true);
+}
+
+static void qr_back_cb(lv_event_t *e)
+{
+    (void)e;
+    set_qr_page_visible(false);
+}
+
+static void qr_tab_cb(lv_event_t *e)
+{
+    uint8_t mode = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    qr_refresh_content(mode);
 }
 
 /* ----------------- 构建 4 个页面与顶/底栏 ----------------- */
@@ -825,9 +1192,9 @@ static void build_nav_bar(lv_obj_t *scr)
     for (uint8_t i = 0; i < 5; i++)
     {
         s_nav_btns[i] = create_btn(nav,
-                                   4 + i * 52,
+                                   5 + i * 63,
                                    4,
-                                   48,
+                                   59,
                                    28,
                                    C_MINT_SOFT,
                                    C_TEXT,
@@ -837,29 +1204,27 @@ static void build_nav_bar(lv_obj_t *scr)
                                    (void *)(uintptr_t)i,
                                    &s_nav_lbls[i]);
     }
-    create_btn(nav, 264, 3, 52, 30, C_RED, lv_color_white(),
-               "急停", &ui_font_cn_14, home_mode_cb, (void *)(intptr_t)-1, NULL);
 }
 
 static void build_page_home(lv_obj_t *page)
 {
-    /* 左侧速度卡片 */
-    lv_obj_t *vel_card = create_card(page, 6, 6, 196, 106);
+    /* 左侧速度卡片（适度收紧高度，为下方大号计时与圈数卡片让出空间） */
+    lv_obj_t *vel_card = create_card(page, 6, 6, 196, 94);
 
     lv_obj_t *title = lv_label_create(vel_card);
     lv_label_set_text(title, "轮速监测 (mm/s)");
-    lv_obj_set_pos(title, 10, 6);
+    lv_obj_set_pos(title, 10, 5);
     lv_obj_set_style_text_font(title, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(title, C_MUTED, 0);
 
     s_home_vl_lbl = lv_label_create(vel_card);
     lv_label_set_text(s_home_vl_lbl, "左:    0");
-    lv_obj_set_pos(s_home_vl_lbl, 10, 27);
+    lv_obj_set_pos(s_home_vl_lbl, 10, 22);
     lv_obj_set_style_text_font(s_home_vl_lbl, &ui_font_cn_16, 0);
     lv_obj_set_style_text_color(s_home_vl_lbl, C_TEXT, 0);
 
     s_home_vl_bar = lv_bar_create(vel_card);
-    lv_obj_set_pos(s_home_vl_bar, 96, 32);
+    lv_obj_set_pos(s_home_vl_bar, 96, 27);
     lv_obj_set_size(s_home_vl_bar, 90, 10);
     lv_bar_set_mode(s_home_vl_bar, LV_BAR_MODE_SYMMETRICAL);
     lv_bar_set_range(s_home_vl_bar, -1100, 1100);
@@ -868,12 +1233,12 @@ static void build_page_home(lv_obj_t *page)
 
     s_home_vr_lbl = lv_label_create(vel_card);
     lv_label_set_text(s_home_vr_lbl, "右:    0");
-    lv_obj_set_pos(s_home_vr_lbl, 10, 56);
+    lv_obj_set_pos(s_home_vr_lbl, 10, 48);
     lv_obj_set_style_text_font(s_home_vr_lbl, &ui_font_cn_16, 0);
     lv_obj_set_style_text_color(s_home_vr_lbl, C_TEXT, 0);
 
     s_home_vr_bar = lv_bar_create(vel_card);
-    lv_obj_set_pos(s_home_vr_bar, 96, 61);
+    lv_obj_set_pos(s_home_vr_bar, 96, 53);
     lv_obj_set_size(s_home_vr_bar, 90, 10);
     lv_bar_set_mode(s_home_vr_bar, LV_BAR_MODE_SYMMETRICAL);
     lv_bar_set_range(s_home_vr_bar, -1100, 1100);
@@ -882,34 +1247,51 @@ static void build_page_home(lv_obj_t *page)
 
     s_home_tgt_lbl = lv_label_create(vel_card);
     lv_label_set_text(s_home_tgt_lbl, "目标 左:0   右:0");
-    lv_obj_set_pos(s_home_tgt_lbl, 10, 84);
+    lv_obj_set_pos(s_home_tgt_lbl, 10, 74);
     lv_obj_set_style_text_font(s_home_tgt_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_home_tgt_lbl, C_MUTED, 0);
 
-    /* 左下循迹偏差卡片 */
-    lv_obj_t *err_card = create_card(page, 6, 118, 196, 52);
+    /* 左下大号计时 / 圈数 / 偏差卡片 */
+    lv_obj_t *err_card = create_card(page, 6, 104, 196, 66);
+
+    s_home_time_lbl = lv_label_create(err_card);
+    lv_label_set_text(s_home_time_lbl, "0.00s");
+    lv_obj_set_pos(s_home_time_lbl, 8, 3);
+    lv_obj_set_style_text_font(s_home_time_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(s_home_time_lbl, C_MINT_DARK, 0);
+
+    s_home_lap_lbl = lv_label_create(err_card);
+    lv_label_set_text(s_home_lap_lbl, "圈 0/1");
+    lv_obj_set_pos(s_home_lap_lbl, 112, 7);
+    lv_obj_set_size(s_home_lap_lbl, 76, 20);
+    lv_obj_set_style_text_align(s_home_lap_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_font(s_home_lap_lbl, &ui_font_cn_16, 0);
+    lv_obj_set_style_text_color(s_home_lap_lbl, C_TEXT, 0);
+
     s_home_err_lbl = lv_label_create(err_card);
-    lv_label_set_text(s_home_err_lbl, "循迹偏差: 0");
-    lv_obj_set_pos(s_home_err_lbl, 10, 6);
-    lv_obj_set_style_text_font(s_home_err_lbl, &ui_font_cn_12, 0);
+    lv_label_set_text(s_home_err_lbl, "就绪");
+    lv_obj_set_pos(s_home_err_lbl, 8, 31);
+    lv_obj_set_width(s_home_err_lbl, 180);
+    lv_label_set_long_mode(s_home_err_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(s_home_err_lbl, &ui_font_cn_14, 0);
     lv_obj_set_style_text_color(s_home_err_lbl, C_TEXT, 0);
 
     s_home_err_bar = lv_bar_create(err_card);
-    lv_obj_set_pos(s_home_err_bar, 10, 28);
-    lv_obj_set_size(s_home_err_bar, 176, 12);
+    lv_obj_set_pos(s_home_err_bar, 8, 52);
+    lv_obj_set_size(s_home_err_bar, 180, 8);
     lv_bar_set_mode(s_home_err_bar, LV_BAR_MODE_SYMMETRICAL);
     lv_bar_set_range(s_home_err_bar, -100, 100);
     lv_obj_set_style_bg_color(s_home_err_bar, C_TRACK_BG, 0);
     lv_obj_set_style_bg_color(s_home_err_bar, C_MINT, LV_PART_INDICATOR);
 
-    /* 右侧快捷大按钮 */
-    create_btn(page, 208, 6, 106, 48, C_MINT, lv_color_white(),
-               LV_SYMBOL_PLAY " 自动巡线", &ui_font_cn_16,
-               home_mode_cb, (void *)(intptr_t)2, NULL);
+    /* 右侧快捷大按钮：状态自适应巡线启停 + 待机滑行/解除急停 + 大急停 */
+    s_home_track_btn = create_btn(page, 208, 6, 106, 48, C_MINT, lv_color_white(),
+                                  LV_SYMBOL_PLAY " 自动巡线", &ui_font_cn_16,
+                                  home_mode_cb, (void *)(intptr_t)2, &s_home_track_lbl);
 
-    create_btn(page, 208, 60, 106, 42, C_MINT_SOFT, C_TEXT,
-               "解除急停", &ui_font_cn_14,
-               home_mode_cb, (void *)(intptr_t)-2, NULL);
+    s_home_aux_btn = create_btn(page, 208, 60, 106, 42, C_MINT_SOFT, C_TEXT,
+                                "待机滑行", &ui_font_cn_14,
+                                home_mode_cb, (void *)(intptr_t)-2, &s_home_aux_lbl);
 
     create_btn(page, 208, 108, 106, 62, C_RED, lv_color_white(),
                LV_SYMBOL_STOP " 急停", &ui_font_cn_16,
@@ -919,7 +1301,7 @@ static void build_page_home(lv_obj_t *page)
 static void build_page_track(lv_obj_t *page)
 {
     /* 上部 8 路实时柱状图卡片 */
-    lv_obj_t *graph = create_card(page, 6, 4, 308, 106);
+    lv_obj_t *graph = create_card(page, 6, 4, 308, 94);
 
     lv_obj_t *t = lv_label_create(graph);
     lv_label_set_text(t, "8路红外循迹");
@@ -940,7 +1322,7 @@ static void build_page_track(lv_obj_t *page)
         int32_t x = 14 + i * 36;
         s_trk_bars[i] = lv_bar_create(graph);
         lv_obj_set_pos(s_trk_bars[i], x, 20);
-        lv_obj_set_size(s_trk_bars[i], 24, 62);
+        lv_obj_set_size(s_trk_bars[i], 24, 52);
         lv_bar_set_range(s_trk_bars[i], 0, 255);
         lv_obj_set_style_bg_color(s_trk_bars[i], C_TRACK_BG, 0);
         lv_obj_set_style_bg_color(s_trk_bars[i], C_MINT, LV_PART_INDICATOR);
@@ -948,7 +1330,7 @@ static void build_page_track(lv_obj_t *page)
         lv_obj_set_style_radius(s_trk_bars[i], 4, LV_PART_INDICATOR);
 
         s_trk_dots[i] = lv_obj_create(graph);
-        lv_obj_set_pos(s_trk_dots[i], x + 6, 87);
+        lv_obj_set_pos(s_trk_dots[i], x + 6, 77);
         lv_obj_set_size(s_trk_dots[i], 12, 12);
         lv_obj_set_style_radius(s_trk_dots[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(s_trk_dots[i], C_TRACK_BG, 0);
@@ -959,27 +1341,27 @@ static void build_page_track(lv_obj_t *page)
 
     /* 红色阈值参考横线 */
     s_trk_th_line = lv_obj_create(graph);
-    lv_obj_set_pos(s_trk_th_line, 10, 58);
+    lv_obj_set_pos(s_trk_th_line, 10, 52);
     lv_obj_set_size(s_trk_th_line, 288, 2);
     lv_obj_set_style_bg_color(s_trk_th_line, C_RED, 0);
     lv_obj_set_style_border_width(s_trk_th_line, 0, 0);
     lv_obj_remove_flag(s_trk_th_line, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 下部阈值微调与红外校准入口（取消手动红外/消光开关，进页自动开启） */
-    lv_obj_t *ctrl = create_card(page, 6, 114, 308, 58);
+    /* 下部阈值微调与红外校准入口（放大触控热区至 28px 高） */
+    lv_obj_t *ctrl = create_card(page, 6, 102, 308, 70);
 
     lv_obj_t *th_lbl = lv_label_create(ctrl);
     lv_label_set_text(th_lbl, "阈值");
-    lv_obj_set_pos(th_lbl, 8, 9);
+    lv_obj_set_pos(th_lbl, 8, 12);
     lv_obj_set_style_text_font(th_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(th_lbl, C_MUTED, 0);
 
-    create_btn(ctrl, 38, 5, 26, 22, C_MINT_SOFT, C_TEXT, "-", &lv_font_montserrat_16,
+    create_btn(ctrl, 38, 5, 32, 28, C_MINT_SOFT, C_TEXT, "-", &lv_font_montserrat_16,
                trk_th_step_cb, (void *)(intptr_t)-5, NULL);
 
     s_trk_th_slider = lv_slider_create(ctrl);
-    lv_obj_set_pos(s_trk_th_slider, 72, 11);
-    lv_obj_set_size(s_trk_th_slider, 160, 10);
+    lv_obj_set_pos(s_trk_th_slider, 78, 14);
+    lv_obj_set_size(s_trk_th_slider, 150, 10);
     lv_slider_set_range(s_trk_th_slider, 0, 255);
     lv_slider_set_value(s_trk_th_slider, 100, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(s_trk_th_slider, C_TRACK_BG, LV_PART_MAIN);
@@ -987,22 +1369,22 @@ static void build_page_track(lv_obj_t *page)
     lv_obj_set_style_bg_color(s_trk_th_slider, C_MINT_DARK, LV_PART_KNOB);
     lv_obj_add_event_cb(s_trk_th_slider, trk_th_slider_cb, LV_EVENT_ALL, NULL);
 
-    create_btn(ctrl, 240, 5, 26, 22, C_MINT_SOFT, C_TEXT, "+", &lv_font_montserrat_16,
+    create_btn(ctrl, 234, 5, 32, 28, C_MINT_SOFT, C_TEXT, "+", &lv_font_montserrat_16,
                trk_th_step_cb, (void *)(intptr_t)5, NULL);
 
     s_trk_th_val_lbl = lv_label_create(ctrl);
     lv_label_set_text(s_trk_th_val_lbl, "100");
-    lv_obj_set_pos(s_trk_th_val_lbl, 270, 8);
-    lv_obj_set_size(s_trk_th_val_lbl, 32, 16);
+    lv_obj_set_pos(s_trk_th_val_lbl, 268, 11);
+    lv_obj_set_size(s_trk_th_val_lbl, 34, 16);
     lv_obj_set_style_text_align(s_trk_th_val_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(s_trk_th_val_lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_trk_th_val_lbl, C_TEXT, 0);
 
-    s_trk_pol_btn = create_btn(ctrl, 8, 31, 116, 22, C_MINT_SOFT, C_TEXT,
+    s_trk_pol_btn = create_btn(ctrl, 8, 37, 118, 28, C_MINT_SOFT, C_TEXT,
                                "极性:黑低", &ui_font_cn_12,
                                trk_pol_cb, NULL, &s_trk_pol_lbl);
 
-    create_btn(ctrl, 132, 31, 168, 22, C_MINT, lv_color_white(),
+    create_btn(ctrl, 134, 37, 166, 28, C_MINT, lv_color_white(),
                "红外校准 " LV_SYMBOL_RIGHT, &ui_font_cn_12,
                trk_open_cal_cb, NULL, NULL);
 }
@@ -1074,23 +1456,23 @@ static void build_page_ir_cal(lv_obj_t *page)
         lv_obj_set_style_text_color(s_cal_env_lbls[i], C_MUTED, 0);
     }
 
-    /* 底部 4 个大按钮：环境 -> 采白底 -> 采黑底 -> 保存 */
+    /* 底部 4 个大按钮：1环境 -> 2白底 -> 3黑底 -> 4保存 */
     create_btn(page, 6, 135, 72, 35, C_BLUE, lv_color_white(),
-               "环境", &ui_font_cn_14,
+               "1环境", &ui_font_cn_14,
                cal_action_cb, (void *)(intptr_t)0, NULL);
 
     lv_obj_t *wbtn = create_btn(page, 83, 135, 74, 35, C_CARD, C_TEXT,
-                                "采白底", &ui_font_cn_14,
+                                "2白底", &ui_font_cn_14,
                                 cal_action_cb, (void *)(intptr_t)1, NULL);
     lv_obj_set_style_border_color(wbtn, C_BORDER, 0);
     lv_obj_set_style_border_width(wbtn, 1, 0);
 
     create_btn(page, 162, 135, 74, 35, C_TEXT, lv_color_white(),
-               "采黑底", &ui_font_cn_14,
+               "3黑底", &ui_font_cn_14,
                cal_action_cb, (void *)(intptr_t)2, NULL);
 
     create_btn(page, 241, 135, 73, 35, C_MINT, lv_color_white(),
-               "保存", &ui_font_cn_14,
+               "4保存", &ui_font_cn_14,
                cal_action_cb, (void *)(intptr_t)3, NULL);
 }
 
@@ -1225,7 +1607,7 @@ static void build_page_tune(lv_obj_t *page)
         lv_obj_set_pos(s_tune_row_val[i], 172, y + 5);
         lv_obj_set_size(s_tune_row_val[i], 82, 18);
         lv_obj_set_style_text_align(s_tune_row_val[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(s_tune_row_val[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(s_tune_row_val[i], &ui_font_cn_14, 0);
         lv_obj_set_style_text_color(s_tune_row_val[i], C_MINT_DARK, 0);
 
         s_tune_row_plus[i] = create_btn(card, 258, y, 42, 26, C_MINT_SOFT, C_TEXT, "+", &lv_font_montserrat_20,
@@ -1236,9 +1618,10 @@ static void build_page_tune(lv_obj_t *page)
                LV_SYMBOL_REFRESH " 同步", &ui_font_cn_14,
                tune_action_cb, (void *)(intptr_t)0, NULL);
 
-    create_btn(page, 111, 141, 98, 29, C_BLUE_SOFT, C_BLUE,
-               "左->右", &ui_font_cn_14,
-               tune_action_cb, (void *)(intptr_t)1, NULL);
+    s_tune_copy_btn = create_btn(page, 111, 141, 98, 29, C_BLUE_SOFT, C_BLUE,
+                                 "左->右", &ui_font_cn_14,
+                                 tune_action_cb, (void *)(intptr_t)1, NULL);
+    lv_obj_add_flag(s_tune_copy_btn, LV_OBJ_FLAG_HIDDEN);
 
     create_btn(page, 216, 141, 98, 29, C_MINT, lv_color_white(),
                LV_SYMBOL_SAVE " 保存", &ui_font_cn_14,
@@ -1250,19 +1633,31 @@ static void build_page_sys(lv_obj_t *page)
     lv_obj_t *ble_card = create_card(page, 6, 4, 308, 66);
 
     s_sys_ble_lbl = lv_label_create(ble_card);
-    lv_label_set_text(s_sys_ble_lbl, LV_SYMBOL_WIFI " 热点: Reach_Car (192.168.4.1)");
+    lv_label_set_text(s_sys_ble_lbl, LV_SYMBOL_WIFI " 热点:Reach_Car (0连)");
     lv_obj_set_pos(s_sys_ble_lbl, 10, 7);
+    lv_obj_set_width(s_sys_ble_lbl, 166);
+    lv_label_set_long_mode(s_sys_ble_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(s_sys_ble_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_sys_ble_lbl, C_TEXT, 0);
 
     s_sys_pkt_lbl = lv_label_create(ble_card);
-    lv_label_set_text(s_sys_pkt_lbl, "网页:0在线   蓝牙:广播中");
-    lv_obj_set_pos(s_sys_pkt_lbl, 10, 27);
+    lv_label_set_text(s_sys_pkt_lbl, "密码:12345678  网页:0");
+    lv_obj_set_pos(s_sys_pkt_lbl, 10, 26);
+    lv_obj_set_width(s_sys_pkt_lbl, 166);
+    lv_label_set_long_mode(s_sys_pkt_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(s_sys_pkt_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_sys_pkt_lbl, C_MUTED, 0);
 
+    create_btn(ble_card, 180, 6, 58, 32, C_MINT, lv_color_white(),
+               "扫码连", &ui_font_cn_12,
+               sys_open_qr_cb, NULL, NULL);
+
+    create_btn(ble_card, 242, 6, 58, 32, C_BLUE_SOFT, C_BLUE,
+               "改热点", &ui_font_cn_12,
+               sys_open_wifi_cb, NULL, NULL);
+
     s_sys_bat_lbl = lv_label_create(ble_card);
-    lv_label_set_text(s_sys_bat_lbl, "3S电池: --.-- V (---%)");
+    lv_label_set_text(s_sys_bat_lbl, "3S电池: --.--V (--%)  蓝牙:广播");
     lv_obj_set_pos(s_sys_bat_lbl, 10, 46);
     lv_obj_set_style_text_font(s_sys_bat_lbl, &ui_font_cn_12, 0);
     lv_obj_set_style_text_color(s_sys_bat_lbl, C_MINT_DARK, 0);
@@ -1319,6 +1714,105 @@ static void build_page_sys(lv_obj_t *page)
                sys_action_cb, (void *)(intptr_t)1, NULL);
 }
 
+static void build_page_wifi_cfg(lv_obj_t *page)
+{
+    /* 顶行：返回 + 改名称/改密码切换 + 保存生效 */
+    create_btn(page, 4, 2, 54, 26, C_MINT_SOFT, C_TEXT,
+               LV_SYMBOL_LEFT " 返回", &ui_font_cn_12,
+               wifi_btn_cb, (void *)(intptr_t)0, NULL);
+
+    s_wifi_tab_btns[0] = create_btn(page, 62, 2, 82, 26, C_BLUE, lv_color_white(),
+                                    "改名称", &ui_font_cn_12,
+                                    wifi_tab_cb, (void *)(uintptr_t)0, &s_wifi_tab_lbls[0]);
+
+    s_wifi_tab_btns[1] = create_btn(page, 148, 2, 82, 26, C_MINT_SOFT, C_TEXT,
+                                    "改密码", &ui_font_cn_12,
+                                    wifi_tab_cb, (void *)(uintptr_t)1, &s_wifi_tab_lbls[1]);
+
+    create_btn(page, 236, 2, 80, 26, C_MINT, lv_color_white(),
+               "保存生效", &ui_font_cn_12,
+               wifi_btn_cb, (void *)(intptr_t)1, NULL);
+
+    /* 单行大输入框 + 一键清空 */
+    s_wifi_ta = lv_textarea_create(page);
+    lv_obj_set_pos(s_wifi_ta, 4, 32);
+    lv_obj_set_size(s_wifi_ta, 256, 30);
+    lv_textarea_set_one_line(s_wifi_ta, true);
+    lv_textarea_set_max_length(s_wifi_ta, CAR_WIFI_SSID_MAX_LEN);
+    lv_obj_set_style_text_font(s_wifi_ta, &ui_font_cn_14, 0);
+    lv_obj_set_style_bg_color(s_wifi_ta, C_CARD, 0);
+    lv_obj_set_style_border_color(s_wifi_ta, C_MINT, 0);
+    lv_obj_set_style_border_width(s_wifi_ta, 2, 0);
+    lv_obj_set_style_radius(s_wifi_ta, 6, 0);
+    lv_obj_set_style_pad_hor(s_wifi_ta, 8, 0);
+    lv_obj_set_style_pad_ver(s_wifi_ta, 5, 0);
+
+    create_btn(page, 264, 32, 52, 30, C_RED_SOFT, C_RED,
+               "清空", &ui_font_cn_12,
+               wifi_btn_cb, (void *)(intptr_t)2, NULL);
+
+    /* 5 列超大按键分页键盘（单键约 60x33 px，零误触） */
+    s_wifi_kb_mtx = lv_buttonmatrix_create(page);
+    lv_obj_set_pos(s_wifi_kb_mtx, 2, 66);
+    lv_obj_set_size(s_wifi_kb_mtx, LCD_H_RES - 4, 144);
+    lv_buttonmatrix_set_map(s_wifi_kb_mtx, s_kb_map_num);
+    lv_obj_set_style_bg_color(s_wifi_kb_mtx, C_BG, 0);
+    lv_obj_set_style_border_width(s_wifi_kb_mtx, 0, 0);
+    lv_obj_set_style_pad_all(s_wifi_kb_mtx, 2, 0);
+    lv_obj_set_style_pad_row(s_wifi_kb_mtx, 4, 0);
+    lv_obj_set_style_pad_column(s_wifi_kb_mtx, 4, 0);
+    lv_obj_set_style_bg_color(s_wifi_kb_mtx, C_CARD, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(s_wifi_kb_mtx, C_MINT_SOFT, LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(s_wifi_kb_mtx, C_BORDER, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(s_wifi_kb_mtx, 1, LV_PART_ITEMS);
+    lv_obj_set_style_radius(s_wifi_kb_mtx, 6, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(s_wifi_kb_mtx, C_TEXT, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_wifi_kb_mtx, &ui_font_cn_16, LV_PART_ITEMS);
+    lv_obj_add_event_cb(s_wifi_kb_mtx, wifi_kb_mtx_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void build_page_qr(lv_obj_t *page)
+{
+    create_btn(page, 4, 2, 56, 26, C_MINT_SOFT, C_TEXT,
+               LV_SYMBOL_LEFT " 返回", &ui_font_cn_12,
+               qr_back_cb, NULL, NULL);
+
+    lv_obj_t *title = lv_label_create(page);
+    lv_label_set_text(title, "扫码连接小车");
+    lv_obj_set_pos(title, 68, 7);
+    lv_obj_set_style_text_font(title, &ui_font_cn_14, 0);
+    lv_obj_set_style_text_color(title, C_TEXT, 0);
+
+    /* 左侧纯白卡片包住二维码（四周留 12px 白边静区，手机秒扫） */
+    lv_obj_t *qr_card = create_card(page, 8, 34, 172, 172);
+    lv_obj_set_style_bg_color(qr_card, lv_color_white(), 0);
+    lv_obj_set_style_radius(qr_card, 8, 0);
+
+    s_qr_obj = lv_qrcode_create(qr_card);
+    lv_qrcode_set_size(s_qr_obj, 148);
+    lv_qrcode_set_dark_color(s_qr_obj, lv_color_black());
+    lv_qrcode_set_light_color(s_qr_obj, lv_color_white());
+    lv_obj_center(s_qr_obj);
+
+    /* 右侧切换 1.扫连WiFi / 2.扫开网页 + 说明 */
+    s_qr_tab_btns[0] = create_btn(page, 186, 34, 128, 36, C_MINT, lv_color_white(),
+                                  "1. 扫连WiFi", &ui_font_cn_14,
+                                  qr_tab_cb, (void *)(uintptr_t)0, &s_qr_tab_lbls[0]);
+
+    s_qr_tab_btns[1] = create_btn(page, 186, 76, 128, 36, C_MINT_SOFT, C_TEXT,
+                                  "2. 扫开网页", &ui_font_cn_14,
+                                  qr_tab_cb, (void *)(uintptr_t)1, &s_qr_tab_lbls[1]);
+
+    lv_obj_t *info_card = create_card(page, 186, 118, 128, 88);
+    s_qr_info_lbl = lv_label_create(info_card);
+    lv_label_set_text(s_qr_info_lbl, "");
+    lv_obj_set_pos(s_qr_info_lbl, 6, 6);
+    lv_obj_set_width(s_qr_info_lbl, 116);
+    lv_label_set_long_mode(s_qr_info_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(s_qr_info_lbl, &ui_font_cn_12, 0);
+    lv_obj_set_style_text_color(s_qr_info_lbl, C_TEXT, 0);
+}
+
 /* ----------------- 50ms 脏检查数据刷新 ----------------- */
 static void ui_refresh_timer_cb(lv_timer_t *timer)
 {
@@ -1356,8 +1850,10 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
         static const char *mode_names[] = { "待机", "遥控", "巡线", "刹车" };
         uint8_t m = (st.mode <= 3) ? st.mode : 0;
         lv_label_set_text(s_mode_lbl, !st.stm32_online ? "离线" : st.estop_locked ? "已锁定" : mode_names[m]);
-        lv_color_t bg = (m == 2) ? C_MINT : (m == 1) ? C_BLUE : (m == 3) ? C_RED : C_MINT_SOFT;
-        lv_color_t fg = (m == 0) ? C_TEXT : lv_color_white();
+        lv_color_t bg = !st.stm32_online ? C_MUTED :
+                        st.estop_locked  ? C_RED :
+                        (m == 2) ? C_MINT : (m == 1) ? C_BLUE : (m == 3) ? C_RED : C_MINT_SOFT;
+        lv_color_t fg = (!st.stm32_online || st.estop_locked || m != 0) ? lv_color_white() : C_TEXT;
         lv_obj_set_style_bg_color(s_mode_pill, bg, 0);
         lv_obj_set_style_text_color(s_mode_lbl, fg, 0);
     }
@@ -1422,12 +1918,94 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     }
 
     if (s_active_page == 0 && (!s_cache_valid || st.stop_reason != s_ui_cache.stop_reason ||
-        st.stm32_online != s_ui_cache.stm32_online || st.mode != s_ui_cache.mode))
+        st.stm32_online != s_ui_cache.stm32_online || st.mode != s_ui_cache.mode ||
+        st.estop_locked != s_ui_cache.estop_locked || st.safety_known != s_ui_cache.safety_known ||
+        st.cal_state != s_ui_cache.cal_state ||
+        st.track_lap_done != s_ui_cache.track_lap_done || st.track_laps != s_ui_cache.track_laps ||
+        st.track_run_ms != s_ui_cache.track_run_ms || st.track_last_lap_ms != s_ui_cache.track_last_lap_ms))
     {
-        static const char *reasons[] = { "", "主动停止", "急停锁定", "遥控超时", "丢线停车", "传感器异常" };
-        if (!st.stm32_online) lv_label_set_text(s_home_err_lbl, "主控离线，状态未知");
+        /* 更新大号计时 (24px) 与圈数 (16px) */
+        {
+            char tbuf[20];
+            snprintf(tbuf, sizeof(tbuf), "%lu.%02lus",
+                     (unsigned long)(st.track_run_ms / 1000U),
+                     (unsigned long)((st.track_run_ms % 1000U) / 10U));
+            lv_label_set_text(s_home_time_lbl, tbuf);
+            lv_obj_set_style_text_color(s_home_time_lbl,
+                                        (st.mode == 2 || st.stop_reason == 6) ? C_MINT_DARK : C_TEXT, 0);
+
+            char lbuf[20];
+            if (st.track_laps > 0) snprintf(lbuf, sizeof(lbuf), "圈 %u/%u",
+                                            (unsigned)st.track_lap_done, (unsigned)st.track_laps);
+            else                   snprintf(lbuf, sizeof(lbuf), "不限圈");
+            lv_label_set_text(s_home_lap_lbl, lbuf);
+            lv_obj_set_style_text_color(s_home_lap_lbl,
+                                        (st.stop_reason == 6) ? C_MINT_DARK : C_TEXT, 0);
+        }
+
+        static const char *reasons[] = { "", "主动停止", "急停锁定", "遥控超时", "丢线停车", "传感器异常", "停止线停车" };
+        if (!st.stm32_online)
+        {
+            lv_label_set_text(s_home_err_lbl, "主控离线，状态未知");
+            lv_obj_set_style_text_color(s_home_err_lbl, C_MUTED, 0);
+        }
         else if (st.mode == 0 || st.mode == 3)
-            lv_label_set_text(s_home_err_lbl, st.stop_reason < 6 ? reasons[st.stop_reason] : "已停止");
+        {
+            if (st.stop_reason == 0)
+            {
+                lv_label_set_text(s_home_err_lbl, "就绪  等待发车");
+                lv_obj_set_style_text_color(s_home_err_lbl, C_MUTED, 0);
+            }
+            else if (st.stop_reason == 6)
+            {
+                char sbuf[40];
+                if (st.track_lap_done > 1 && st.track_last_lap_ms > 0)
+                {
+                    snprintf(sbuf, sizeof(sbuf), "终点  末圈 %lu.%02lus",
+                             (unsigned long)(st.track_last_lap_ms / 1000U),
+                             (unsigned long)((st.track_last_lap_ms % 1000U) / 10U));
+                }
+                else
+                {
+                    snprintf(sbuf, sizeof(sbuf), "到达停止线完成");
+                }
+                lv_label_set_text(s_home_err_lbl, sbuf);
+                lv_obj_set_style_text_color(s_home_err_lbl, C_MINT_DARK, 0);
+            }
+            else
+            {
+                lv_label_set_text(s_home_err_lbl, st.stop_reason < 7 ? reasons[st.stop_reason] : "已停止");
+                lv_obj_set_style_text_color(s_home_err_lbl, (st.stop_reason >= 2 && st.stop_reason <= 5) ? C_RED : C_TEXT, 0);
+            }
+        }
+
+        /* 同步右侧按钮视觉状态：巡线中可一键正常停止，锁定时高亮解除急停 */
+        bool can_start = st.stm32_online && st.safety_known && !st.estop_locked && st.cal_state == 0;
+        if (st.mode == 2)
+        {
+            lv_label_set_text(s_home_track_lbl, LV_SYMBOL_PAUSE " 停止巡线");
+            lv_obj_set_style_bg_color(s_home_track_btn, C_AMBER, 0);
+            lv_obj_set_style_text_color(s_home_track_lbl, lv_color_white(), 0);
+        }
+        else
+        {
+            lv_label_set_text(s_home_track_lbl, LV_SYMBOL_PLAY " 自动巡线");
+            lv_obj_set_style_bg_color(s_home_track_btn, can_start ? C_MINT : C_TRACK_BG, 0);
+            lv_obj_set_style_text_color(s_home_track_lbl, can_start ? lv_color_white() : C_MUTED, 0);
+        }
+
+        if (st.estop_locked)
+        {
+            lv_label_set_text(s_home_aux_lbl, "解除急停");
+            lv_obj_set_style_bg_color(s_home_aux_btn, C_BLUE, 0);
+            lv_obj_set_style_text_color(s_home_aux_lbl, lv_color_white(), 0);
+        }
+        else
+        {
+            lv_label_set_text(s_home_aux_lbl, "待机滑行");
+            lv_obj_set_style_bg_color(s_home_aux_btn, C_MINT_SOFT, 0);
+            lv_obj_set_style_text_color(s_home_aux_lbl, C_TEXT, 0);
+        }
     }
 
     /* 3. 仅刷新当前可见页面 */
@@ -1501,20 +2079,33 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
             snprintf(buf, sizeof(buf), "目标 左:%d   右:%d", (int)st.tl_mms, (int)st.tr_mms);
             lv_label_set_text(s_home_tgt_lbl, buf);
         }
-        if (!s_cache_valid || st.track_err != s_ui_cache.track_err || st.track_lost != s_ui_cache.track_lost || st.mode != s_ui_cache.mode || st.stm32_online != s_ui_cache.stm32_online)
+        if (!s_cache_valid || st.track_err != s_ui_cache.track_err || st.track_lost != s_ui_cache.track_lost ||
+            st.mode != s_ui_cache.mode || st.stm32_online != s_ui_cache.stm32_online ||
+            st.track_last_lap_ms != s_ui_cache.track_last_lap_ms)
         {
-            char buf[36];
-            if (st.track_lost)
+            if (st.stm32_online && (st.mode == 1 || st.mode == 2))
             {
-                snprintf(buf, sizeof(buf), "循迹状态: 丢线 (全白)");
-                lv_obj_set_style_text_color(s_home_err_lbl, C_RED, 0);
+                char buf[40];
+                if (st.track_lost)
+                {
+                    snprintf(buf, sizeof(buf), "循迹丢线 (全白)");
+                    lv_obj_set_style_text_color(s_home_err_lbl, C_RED, 0);
+                }
+                else if (st.mode == 2 && st.track_last_lap_ms > 0)
+                {
+                    snprintf(buf, sizeof(buf), "偏差:%+d  上圈%lu.%02lus",
+                             (int)st.track_err,
+                             (unsigned long)(st.track_last_lap_ms / 1000U),
+                             (unsigned long)((st.track_last_lap_ms % 1000U) / 10U));
+                    lv_obj_set_style_text_color(s_home_err_lbl, C_TEXT, 0);
+                }
+                else
+                {
+                    snprintf(buf, sizeof(buf), "循迹偏差: %+d", (int)st.track_err);
+                    lv_obj_set_style_text_color(s_home_err_lbl, C_TEXT, 0);
+                }
+                lv_label_set_text(s_home_err_lbl, buf);
             }
-            else
-            {
-                snprintf(buf, sizeof(buf), "循迹偏差: %+d", (int)st.track_err);
-                lv_obj_set_style_text_color(s_home_err_lbl, C_TEXT, 0);
-            }
-            if (st.stm32_online && (st.mode == 1 || st.mode == 2)) lv_label_set_text(s_home_err_lbl, buf);
             lv_bar_set_value(s_home_err_bar, st.track_err, LV_ANIM_OFF);
         }
     }
@@ -1587,6 +2178,7 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
             st.track_speed_mms != s_ui_cache.track_speed_mms ||
             st.remote_max_mms != s_ui_cache.remote_max_mms ||
             st.remote_turn_mms != s_ui_cache.remote_turn_mms ||
+            st.track_laps != s_ui_cache.track_laps ||
             memcmp(st.pid_l, s_ui_cache.pid_l, sizeof(st.pid_l)) != 0 ||
             memcmp(st.pid_r, s_ui_cache.pid_r, sizeof(st.pid_r)) != 0 ||
             memcmp(st.pid_s, s_ui_cache.pid_s, sizeof(st.pid_s)) != 0)
@@ -1596,31 +2188,35 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     }
     else if (s_active_page == 4)
     {
-        if (!s_cache_valid || st.wifi_sta_cnt != s_ui_cache.wifi_sta_cnt)
+        if (!s_cache_valid || st.wifi_sta_cnt != s_ui_cache.wifi_sta_cnt ||
+            strcmp(st.wifi_ssid, s_ui_cache.wifi_ssid) != 0)
         {
-            char buf[52];
-            snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " 热点:Reach_Car  192.168.4.1 (%u连)",
+            char buf[80];
+            snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " 热点:%s (%u连)",
+                     st.wifi_ssid[0] ? st.wifi_ssid : CAR_WIFI_AP_SSID,
                      (unsigned)st.wifi_sta_cnt);
             lv_label_set_text(s_sys_ble_lbl, buf);
             lv_obj_set_style_text_color(s_sys_ble_lbl, (st.wifi_sta_cnt > 0) ? C_MINT_DARK : C_TEXT, 0);
         }
         if (!s_cache_valid ||
-            st.ble_connected != s_ui_cache.ble_connected ||
-            st.ws_clients != s_ui_cache.ws_clients)
+            st.ws_clients != s_ui_cache.ws_clients ||
+            strcmp(st.wifi_pass, s_ui_cache.wifi_pass) != 0)
         {
-            char buf[56];
-            snprintf(buf, sizeof(buf), "网页:%u在线   蓝牙:%s   密码:12345678",
-                     (unsigned)st.ws_clients,
-                     st.ble_connected ? "已连" : "广播");
+            char buf[96];
+            snprintf(buf, sizeof(buf), "密码:%s  网页:%u",
+                     st.wifi_pass[0] ? st.wifi_pass : "无密码",
+                     (unsigned)st.ws_clients);
             lv_label_set_text(s_sys_pkt_lbl, buf);
         }
-        if (!s_cache_valid || st.bat_mv != s_ui_cache.bat_mv || st.bat_pct != s_ui_cache.bat_pct)
+        if (!s_cache_valid || st.bat_mv != s_ui_cache.bat_mv ||
+            st.bat_pct != s_ui_cache.bat_pct || st.ble_connected != s_ui_cache.ble_connected)
         {
-            char buf[48];
-            snprintf(buf, sizeof(buf), "3S电池: %u.%02u V (%u%%)",
+            char buf[56];
+            snprintf(buf, sizeof(buf), "3S电池:%u.%02uV (%u%%)  蓝牙:%s",
                      (unsigned)(st.bat_mv / 1000U),
                      (unsigned)((st.bat_mv % 1000U) / 10U),
-                     (unsigned)st.bat_pct);
+                     (unsigned)st.bat_pct,
+                     st.ble_connected ? "已连" : "广播");
             lv_label_set_text(s_sys_bat_lbl, buf);
         }
         if (!s_cache_valid || st.tel_period_ms != s_ui_cache.tel_period_ms)
@@ -1689,6 +2285,30 @@ static void ui_task(void *arg)
     lv_obj_remove_flag(s_cal_page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_cal_page, LV_OBJ_FLAG_HIDDEN);
     build_page_ir_cal(s_cal_page);
+
+    /* 预建 Wi-Fi 热点自定义子页（带软键盘，默认隐藏） */
+    s_wifi_page = lv_obj_create(scr);
+    lv_obj_set_pos(s_wifi_page, 0, 28);
+    lv_obj_set_size(s_wifi_page, LCD_H_RES, LCD_V_RES - 28);
+    lv_obj_set_style_bg_color(s_wifi_page, C_BG, 0);
+    lv_obj_set_style_bg_opa(s_wifi_page, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_wifi_page, 0, 0);
+    lv_obj_set_style_pad_all(s_wifi_page, 0, 0);
+    lv_obj_remove_flag(s_wifi_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_wifi_page, LV_OBJ_FLAG_HIDDEN);
+    build_page_wifi_cfg(s_wifi_page);
+
+    /* 预建扫码连接二维码子页，默认隐藏 */
+    s_qr_page = lv_obj_create(scr);
+    lv_obj_set_pos(s_qr_page, 0, 28);
+    lv_obj_set_size(s_qr_page, LCD_H_RES, LCD_V_RES - 28);
+    lv_obj_set_style_bg_color(s_qr_page, C_BG, 0);
+    lv_obj_set_style_bg_opa(s_qr_page, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_qr_page, 0, 0);
+    lv_obj_set_style_pad_all(s_qr_page, 0, 0);
+    lv_obj_remove_flag(s_qr_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_qr_page, LV_OBJ_FLAG_HIDDEN);
+    build_page_qr(s_qr_page);
 
     /* 浮动 Toast 提示条 */
     s_toast_box = lv_obj_create(scr);

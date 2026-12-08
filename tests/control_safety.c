@@ -101,5 +101,139 @@ int main(void)
     command("S\n");tick(350);key_event[BSP_KEY_1]=BSP_KEY_EVT_SHORT_PRESS;tick(10);
     assert(!app_car_is_estop_locked());assert(app_car_get_mode()==CAR_MODE_IDLE);
     key_event[BSP_KEY_1]=BSP_KEY_EVT_SHORT_PRESS;tick(10);assert(app_car_get_mode()==CAR_MODE_TRACK);
-    puts("PASS: estop latch, explicit arm, stale frames, HB/PING timeout, stationary guards, calibration exclusion, reset preservation, servo validation, Flash save, physical key recovery");
+
+    /* 停止线（8 路全黑）与多圈计数回归测试 */
+    stopped();
+    assert(app_param_get()->track_laps == 1);
+    command("TRK,LAPS,100\n");assert(strstr(tx,"ERR,TRK"));
+    command("TRK,LAPS,-1\n");assert(strstr(tx,"ERR,TRK"));
+    command("GET,PARAM\n");assert(strstr(tx,"PARAM,TRK,87,0,1,0,100,1"));
+
+    /* 场景 1：车头压在停止线上发车，不应在起跑阶段误停；离开后再压满 12ms 才停 */
+    track.ready = true; track.lost = false; track.mask = 0xFF; track.error = 0;
+    command("MODE,2\n");assert(app_car_get_mode()==CAR_MODE_TRACK);
+    tick(120);assert(app_car_get_mode()==CAR_MODE_TRACK);assert(app_car_get_lap_count()==0);
+    /* 离开停止线后进入布防，短时 5ms 干扰不触发 */
+    track.mask = 0x18; tick(60);
+    track.mask = 0xFF; tick(5); track.mask = 0x18; tick(20);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);assert(app_car_get_lap_count()==0);
+    /* 完整通过停止线（>=12ms）触发第 1 圈完成并刹停，且不锁定急停；验证计时冻结 */
+    tx[0] = 0; track.mask = 0xFF; tick(15);
+    assert(app_car_get_mode()==CAR_MODE_BRAKING);
+    assert(app_car_get_stop_reason()==6);
+    assert(app_car_get_lap_count()==1);
+    assert(!app_car_is_estop_locked());
+    uint32_t lap1_ms = app_car_get_track_elapsed_ms();
+    assert(lap1_ms >= 210 && lap1_ms <= 225);
+    assert(app_car_get_last_lap_ms() == lap1_ms);
+    assert(strstr(tx,"SAFE,0,0,6,1,1,"));
+    tick(350);assert(app_car_get_mode()==CAR_MODE_IDLE);
+    /* 停机后成绩计时必须冻结保持不变 */
+    assert(app_car_get_track_elapsed_ms() == lap1_ms);
+
+    /* 场景 2：设置 2 圈，第 1 次过线不停车且冷却期内不重复计数，第 2 次过线停车并分别记录总时与末圈用时 */
+    command("TRK,LAPS,2\n");assert(strstr(tx,"OK,TRK"));assert(app_param_get()->track_laps==2);
+    track.mask = 0x18;
+    command("MODE,2\n");tick(100);
+    track.mask = 0xFF; tick(20);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);assert(app_car_get_lap_count()==1);
+    uint32_t first_lap_ms = app_car_get_last_lap_ms();
+    assert(first_lap_ms >= 105 && first_lap_ms <= 120);
+    /* 冷却期内持续/抖动全黑不得误计第 2 圈；巡线中重复收到 MODE,2 不得清零圈数与计时 */
+    command("MODE,2\n");
+    assert(app_car_get_mode()==CAR_MODE_TRACK);assert(app_car_get_lap_count()==1);
+    assert(app_car_get_track_elapsed_ms() >= first_lap_ms);
+    track.mask = 0x18; tick(50); track.mask = 0xFF; tick(30);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);assert(app_car_get_lap_count()==1);
+    /* 冷却结束并离开停止线后，再次过线完成第 2 圈刹停 */
+    track.mask = 0x18; tick(1100);
+    track.mask = 0xFF; tick(20);
+    assert(app_car_get_mode()==CAR_MODE_BRAKING);
+    assert(app_car_get_stop_reason()==6);
+    assert(app_car_get_lap_count()==2);
+    assert(app_car_get_track_elapsed_ms() >= 1300);
+    assert(app_car_get_last_lap_ms() >= 1180 && app_car_get_last_lap_ms() < app_car_get_track_elapsed_ms());
+    tick(350);assert(app_car_get_mode()==CAR_MODE_IDLE);
+
+    /* 场景 3：设为 0 圈（不限圈）时忽略停止线；中途切入遥控冻结计时；RESET,PARAM 恢复默认 1 圈 */
+    command("TRK,LAPS,0\n");assert(strstr(tx,"OK,TRK"));
+    track.mask = 0x18; command("MODE,2\n"); tick(100);
+    track.mask = 0xFF; tick(200);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);assert(app_car_get_lap_count()==0);
+    command("50,0\n");
+    assert(app_car_get_mode()==CAR_MODE_REMOTE);
+    uint32_t frozen_ms = app_car_get_track_elapsed_ms();
+    assert(frozen_ms >= 295 && frozen_ms <= 310);
+    tick(200);assert(app_car_get_track_elapsed_ms() == frozen_ms);
+    stopped();
+    command("RESET,PARAM\n");assert(app_param_get()->track_laps==1);
+
+    /* 场景 4：中缝直行 (000[]000) 不误判丢线、不画龙；前排 CH0/CH7 靠前过停止线 (0x81 -> 0x00 -> 0x7E) 正常计圈 */
+    track.ready = true; track.lost = true; track.mask = 0x00; track.error = 0;
+    command("MODE,2\n"); assert(app_car_get_mode()==CAR_MODE_TRACK);
+    tick(800);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);
+    assert(!app_car_is_track_lost());
+    assert(app_control_get_state()->steer_pct == 0);
+    /* 轻擦 CH3 (-18) 后回到中缝 (0x00)：应轻柔修正且迅速回正，持续 800ms 不丢线停车 */
+    track.lost = false; track.mask = 0x08; track.error = -18; tick(20);
+    assert(app_control_get_state()->steer_pct < 0 && app_control_get_state()->steer_pct >= -15);
+    track.lost = true; track.mask = 0x00; track.error = 0; tick(100);
+    assert(app_control_get_state()->steer_pct == 0);
+    tick(700);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);
+    assert(!app_car_is_track_lost());
+    /* 急弯前排 CH0 (-100) 过渡到后排 CH1 (-72) 期间短时全白：应保持左打舵且不误停 */
+    track.lost = false; track.mask = 0x01; track.error = -100; tick(20);
+    track.lost = true; track.mask = 0x00; track.error = 0; tick(100);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);
+    assert(app_car_is_track_lost());
+    assert(app_control_get_state()->steer_pct < -50);
+    track.lost = false; track.mask = 0x02; track.error = -72; tick(20);
+    assert(!app_car_is_track_lost());
+    /* 模拟前排 CH0/CH7 先过停止线离开 (0x81 -> 0x00)，随后后排 6 路压线 (0x7E 持续 10ms) 正常完赛刹停 */
+    track.lost = false; track.mask = 0x81; track.error = 0; tick(15);
+    track.lost = true; track.mask = 0x00; track.error = 0; tick(15);
+    assert(app_car_get_mode()==CAR_MODE_TRACK);
+    track.lost = false; track.mask = 0x7E; track.error = 0; tick(10);
+    assert(app_car_get_mode()==CAR_MODE_BRAKING);
+    assert(app_car_get_stop_reason()==6);
+    assert(app_car_get_lap_count()==1);
+    tick(350); assert(app_car_get_mode()==CAR_MODE_IDLE);
+
+    /* 场景 5：真正外侧丢线 (CH7 +100 -> 0x00 超过 500ms) 仍可靠触发丢线刹停 (reason=4) */
+    p->steer_kp = 0.65f; p->steer_kd = 0.67f; p->track_speed_mms = 700;
+    track.lost = false; track.mask = 0x80; track.error = 100;
+    command("MODE,2\n"); tick(20);
+    /* 低 Kp=0.65 高速 700mm/s 下满舵急弯仍满额触发弯道降速与内轮轻反转 */
+    assert(app_control_get_state()->target_vl_mms > 700);
+    assert(app_control_get_state()->target_vr_mms <= -150);
+    track.lost = true; track.mask = 0x00; track.error = 0; tick(550);
+    assert(app_car_get_mode()==CAR_MODE_BRAKING);
+    assert(app_car_get_stop_reason()==4);
+    tick(350); assert(app_car_get_mode()==CAR_MODE_IDLE);
+    /* 遥控满舵保持纯几何阿克曼，不反转内轮 */
+    command("60,45\n"); tick(10);
+    assert(app_control_get_state()->target_vl_mms > app_control_get_state()->target_vr_mms);
+    assert(app_control_get_state()->target_vr_mms > 0);
+    stopped();
+
+    /* 场景 6：连续 S 弯 (左急弯 CH0 -> 短暂中缝 -> 右弯 CH5)：验证换向零拖尾与出弯快降慢升防冲车 */
+    track.lost = false; track.mask = 0x01; track.error = -100;
+    command("MODE,2\n"); tick(40);
+    assert(app_control_get_state()->steer_pct <= -60);
+    /* 刚出左弯过中缝 20ms，速度应平滑爬升而非瞬间弹回 700mm/s */
+    track.lost = false; track.mask = 0x18; track.error = 0; tick(20);
+    int16_t mid_v = (int16_t)((app_control_get_state()->target_vl_mms + app_control_get_state()->target_vr_mms) / 2);
+    assert(mid_v > 360 && mid_v < 450);
+    /* 紧接右弯 CH5 (+45) 首拍即无滞后翻正右打舵 */
+    track.lost = false; track.mask = 0x20; track.error = 45; tick(10);
+    assert(app_control_get_state()->steer_pct >= 20);
+    /* 出第二弯经 CH4 (+18) 回到中缝 (0x00) 瞬间，微分反打应被限幅在 ±6% 内，不把车头反踢过线 */
+    track.lost = false; track.mask = 0x10; track.error = 18; tick(10);
+    track.lost = true; track.mask = 0x00; track.error = 0; tick(10);
+    assert(app_control_get_state()->steer_pct >= -6 && app_control_get_state()->steer_pct <= 6);
+    stopped();
+
+    puts("PASS: estop latch, explicit arm, stale frames, HB/PING timeout, stationary guards, calibration exclusion, reset preservation, servo validation, Flash save, physical key recovery, stop-line & lap counting, center-gap & outer-lost tracking, S-curve fast convergence");
 }

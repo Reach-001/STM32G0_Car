@@ -928,6 +928,14 @@
                 <button class="btn-mint-soft" data-spd="REM" data-d="20">+</button>
                 <button class="btn-blue-soft" data-spd-apply="REM">应用</button>
               </div>
+              <div class="param-row">
+                <label>巡线圈数</label>
+                <button class="btn-mint-soft" id="btn-laps-dec">-</button>
+                <input id="p-trk-laps" type="number" value="1" step="1" min="0" max="99" title="0=不限圈（忽略停止线）" />
+                <button class="btn-mint-soft" id="btn-laps-inc">+</button>
+                <button class="btn-blue-soft" id="btn-laps-apply">应用</button>
+              </div>
+              <div class="card-sub" style="margin-top: 4px">停止线为 8 路全黑；设为 0 表示不限圈，默认 1 圈</div>
             </div>
             <div>
               <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--muted)">
@@ -937,6 +945,14 @@
                 <button class="btn-white tel-btn" data-tel="50">50 ms (20Hz)</button>
                 <button class="btn-mint tel-btn" data-tel="100">100 ms (10Hz)</button>
                 <button class="btn-white tel-btn" data-tel="200">200 ms (5Hz)</button>
+              </div>
+              <div style="font-size: 13px; font-weight: 700; margin: 14px 0 6px; color: var(--muted)">
+                小车 Wi-Fi 热点设置（掉电保存，多车防重名）
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: center">
+                <input id="p-wifi-ssid" type="text" maxlength="24" placeholder="热点名 (1-24位)" style="width:100%;padding:7px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px" />
+                <input id="p-wifi-pass" type="text" maxlength="24" placeholder="密码 (留空或8位+)" style="width:100%;padding:7px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px" />
+                <button id="btn-wifi-save" class="btn-blue-soft" style="padding:7px 12px;white-space:nowrap">改热点</button>
               </div>
             </div>
           </div>
@@ -1112,6 +1128,10 @@
           estopLocked: true,
           calBusy: false,
           stopReason: 0,
+          lapDone: 0,
+          lapTarget: 1,
+          runMs: 0,
+          lastLapMs: 0,
           pendingStop: false,
           pendingAction: null,
           dirty: false,
@@ -1151,16 +1171,27 @@
           return app.connected && app.lastStatAt > 0 && Date.now() - app.lastStatAt < 2500;
         }
 
+        function fmtSec(ms) {
+          return `${(ms / 1000).toFixed(2)}s`;
+        }
+
         function refreshSafetyUi() {
           const online = mainOnline();
           $("st-link").textContent = online ? "STM32 在线" : "主控数据已过期";
+          const lapTimeTip = app.runMs > 0
+            ? ` · 总用时 ${fmtSec(app.runMs)}${app.lapDone > 1 && app.lastLapMs > 0 ? ` · 末圈 ${fmtSec(app.lastLapMs)}` : ""}`
+            : "";
           $("safety-status").textContent = !app.connected ? "无线未连接" : !online ?
             "无线已连接，等待主控数据；请检查主控供电及串口" : !app.safeKnown ?
             "主控未提供保护状态，请同时更新 STM32 固件" : app.pendingStop ?
             "已发送急停请求，等待主控确认" : app.estopLocked ?
             "急停已锁定：松开操作后点「解除急停」" : app.calBusy ?
-            "正在校准，请保持车辆不动" : app.carMode === 0 && app.stopReason ?
-            ["", "已主动停止，可重新启动", "急停已解除，可重新启动", "遥控输入超时，请检查连接", "已因连续丢线停车，请检查黑线与阈值", "循迹传感器异常，请检查连线"][app.stopReason] || "已停止" : "主控在线，可操作";
+            "正在校准，请保持车辆不动" : app.carMode === 2 ?
+            (app.lapTarget > 0
+              ? `自动巡线中：已完成 ${app.lapDone}/${app.lapTarget} 圈 · 用时 ${fmtSec(app.runMs)}${app.lastLapMs > 0 ? `（上圈 ${fmtSec(app.lastLapMs)}）` : ""}`
+              : `自动巡线中 · 用时 ${fmtSec(app.runMs)}`) : app.carMode === 0 && app.stopReason ?
+            ["", `已主动停止${app.runMs > 0 ? `（用时 ${fmtSec(app.runMs)}）` : ""}，可重新启动`, "急停已解除，可重新启动", "遥控输入超时，请检查连接", `已因连续丢线停车${app.runMs > 0 ? `（用时 ${fmtSec(app.runMs)}）` : ""}，请检查黑线与阈值`, "循迹传感器异常，请检查连线",
+              app.lapTarget > 0 ? `已到达停止线（${app.lapDone}/${app.lapTarget} 圈${lapTimeTip}），可重新启动` : `已到达停止线停车${lapTimeTip}，可重新启动`][app.stopReason] || "已停止" : "主控在线，可操作";
           $("arm-btn").disabled = !online || !app.safeKnown || !app.estopLocked || app.pendingStop || app.carMode !== 0;
           $("btn-mode-track").disabled = !online || !app.safeKnown || app.estopLocked || app.pendingStop || app.calBusy;
         }
@@ -1206,6 +1237,10 @@
           app.lastStatAt = 0;
           app.safeKnown = false;
           app.pendingStop = false;
+          app.stopReason = 0;
+          app.lapDone = 0;
+          app.runMs = 0;
+          app.lastLapMs = 0;
           resetDriveInputs();
           refreshSafetyUi();
           const pill = $("conn-pill");
@@ -1233,7 +1268,7 @@
             app.bleQueue = [];
             if (stop) app.pendingStop = true;
           }
-          const query = t.startsWith("GET,") || t === "PING";
+          const query = t.startsWith("GET,") || t === "PING" || t.startsWith("ESP,");
           if (!app.connected) {
             if (!query) { actionStatus("未发送：无线未连接"); toast("请先连接小车"); }
             return false;
@@ -1330,6 +1365,7 @@
             sendText("GET,PARAM\r\n");
             sendText("GET,STAT\r\n");
             sendText("GET,SRV\r\n");
+            sendText("ESP,WIFI,GET\r\n");
             if (app.activeTab === "cal") {
               sendText("MOS,1\r\n");
               sendText("GET,ENV\r\n");
@@ -1450,13 +1486,45 @@
         }
 
         function handleLine(line) {
+          if (line.startsWith("ESP,WIFI,")) {
+            const rest = line.slice(9);
+            const idx = rest.indexOf(",");
+            if (idx >= 0) {
+              $("p-wifi-ssid").value = rest.slice(0, idx);
+              $("p-wifi-pass").value = rest.slice(idx + 1);
+            }
+            return;
+          }
+          if (line.startsWith("OK,WIFI,")) {
+            const ssid = line.slice(8);
+            actionStatus(`热点已更新为 ${ssid}，请重新连接新热点`);
+            toast(`热点已改为 ${ssid}`);
+            return;
+          }
+          if (line.startsWith("ERR,WIFI,")) {
+            const msg = line.slice(9);
+            actionStatus("热点修改失败：" + msg);
+            toast(msg);
+            return;
+          }
           if (line.startsWith("SAFE,")) {
             const p = line.slice(5).split(",").map(Number);
-            if (p.length === 3 && p.every(Number.isFinite)) {
+            if (p.length >= 3 && p.every(Number.isFinite)) {
               app.safeKnown = true;
               app.estopLocked = p[0] !== 0;
               app.calBusy = p[1] !== 0;
               app.stopReason = p[2];
+              if (p.length >= 5) {
+                app.lapDone = p[3];
+                app.lapTarget = p[4];
+                if (document.activeElement !== $("p-trk-laps")) {
+                  $("p-trk-laps").value = String(p[4]);
+                }
+              }
+              if (p.length >= 7) {
+                app.runMs = p[5];
+                app.lastLapMs = p[6];
+              }
               if (app.estopLocked) { app.pendingStop = false; resetDriveInputs(); }
               refreshSafetyUi();
             }
@@ -1508,7 +1576,9 @@
               $("st-tr").textContent = `目标 ${tr}`;
               $("st-err").textContent = lost ? "丢线" : (err > 0 ? `+${err}` : `${err}`);
               $("st-err").style.color = lost ? "var(--red)" : "";
-              $("st-mos").textContent = mos ? "红外: 开" : "红外: 关";
+              $("st-mos").textContent = app.runMs > 0
+                ? `${mos ? "红外:开" : "红外:关"} · ${fmtSec(app.runMs)}`
+                : (mos ? "红外: 开" : "红外: 关");
 
               if (!app.wavePaused) {
                 app.waveData.push({ t: performance.now(), vl, vr, tl, tr });
@@ -1597,6 +1667,11 @@
             const p = line.slice(10).split(",").map(Number);
             if (p.length >= 5) {
               highlightTelBtn(p[4]);
+              if (p.length >= 6 && Number.isFinite(p[5])) {
+                app.lapTarget = p[5];
+                $("p-trk-laps").value = String(p[5]);
+                refreshSafetyUi();
+              }
             }
             toast("参数已同步");
             return;
@@ -2043,6 +2118,45 @@
         });
         document.querySelectorAll("[data-spd-apply]").forEach((b) => {
           b.addEventListener("click", () => sendSpeed(b.dataset.spdApply));
+        });
+
+        function sendTrackLaps() {
+          const el = $("p-trk-laps");
+          const v = Math.max(0, Math.min(99, Math.round(Number(el.value) || 0)));
+          el.value = String(v);
+          app.lapTarget = v;
+          sendText(`TRK,LAPS,${v}\r\n`);
+        }
+        $("btn-laps-dec").addEventListener("click", () => {
+          const el = $("p-trk-laps");
+          el.value = String(Math.max(0, (Number(el.value) || 0) - 1));
+          sendTrackLaps();
+        });
+        $("btn-laps-inc").addEventListener("click", () => {
+          const el = $("p-trk-laps");
+          el.value = String(Math.min(99, (Number(el.value) || 0) + 1));
+          sendTrackLaps();
+        });
+        $("btn-laps-apply").addEventListener("click", sendTrackLaps);
+
+        $("btn-wifi-save").addEventListener("click", () => {
+          if (app.transport !== "ws" || !app.connected) {
+            toast("请先通过 Wi-Fi 连接小车后再修改热点");
+            return;
+          }
+          const ssid = $("p-wifi-ssid").value.trim();
+          const pass = $("p-wifi-pass").value;
+          if (!ssid || ssid.length > 24 || ssid.includes(",")) {
+            toast("热点名需 1-24 位且不含逗号");
+            return;
+          }
+          if ((pass.length > 0 && pass.length < 8) || pass.length > 24 || pass.includes(",")) {
+            toast("密码需留空或 8-24 位且不含逗号");
+            return;
+          }
+          if (!confirm(`确认将热点改为 "${ssid}"？保存后需重新连接新 Wi-Fi。`)) return;
+          sendText(`ESP,WIFI,SET,${ssid},${pass}\r\n`);
+          actionStatus(`已发送热点修改请求 (${ssid})，若连接断开请重连新热点`);
         });
 
         function sendPid(tag) {

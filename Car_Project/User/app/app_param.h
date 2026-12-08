@@ -30,7 +30,7 @@ typedef struct
     uint8_t  track_threshold;       /* 0..255 */
     uint8_t  track_black_is_high;   /* 0=黑线值低, 1=黑线值高 */
     uint8_t  track_diff_mode;       /* 保留字段: 1=扣除 env_base 环境光均值 */
-    uint8_t  reserved;
+    uint8_t  track_laps;            /* 巡线目标圈数: 0=不限圈(忽略停止线), 1..99=跑满停机，默认 1 */
     uint8_t  track_env_base[TRACK_SENSOR_NUM]; /* 8 路自动校准的环境光均值 */
 
     uint16_t servo_left_us;         /* 舵机左 90° (-90°) 脉宽 (500..2500 us) */

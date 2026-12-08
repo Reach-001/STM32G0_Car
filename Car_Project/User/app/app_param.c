@@ -52,11 +52,12 @@ void app_param_load_defaults(void)
     s_param.track_threshold = TRACK_DEFAULT_THRESHOLD;
     s_param.track_black_is_high = TRACK_DEFAULT_BLACK_IS_HIGH;
     s_param.track_diff_mode = TRACK_DEFAULT_DIFF_MODE;
+    s_param.track_laps = TRACK_DEFAULT_LAPS;
 
     s_param.servo_left_us = SERVO_DEFAULT_LEFT_US;
     s_param.servo_center_us = SERVO_DEFAULT_CENTER_US;
     s_param.servo_right_us = SERVO_DEFAULT_RIGHT_US;
-    s_param.servo_reserved = 1U; /* bit0=1: 已适配阿克曼转向外环量纲 */
+    s_param.servo_reserved = 3U; /* bit0=1: 阿克曼转向外环量纲; bit1=1: 巡线目标圈数已初始化 */
 }
 
 void app_param_sanitize(app_param_t *p)
@@ -95,6 +96,7 @@ void app_param_sanitize(app_param_t *p)
 
     p->track_black_is_high = (p->track_black_is_high != 0U) ? 1U : 0U;
     p->track_diff_mode = (p->track_diff_mode != 0U) ? 1U : 0U;
+    if (p->track_laps > TRACK_LAPS_MAX) p->track_laps = TRACK_LAPS_MAX;
 
     if (p->servo_left_us < SERVO_PULSE_MIN_US)     p->servo_left_us = SERVO_PULSE_MIN_US;
     if (p->servo_left_us > SERVO_PULSE_MAX_US)     p->servo_left_us = SERVO_PULSE_MAX_US;
@@ -116,6 +118,12 @@ void app_param_init(void)
             loaded.steer_ki = DEFAULT_PID_STEER_KI;
             loaded.steer_kd = DEFAULT_PID_STEER_KD;
             loaded.servo_reserved |= 1U;
+        }
+        /* 平滑迁移旧版 Flash 参数：将原 reserved=0 迁移为默认 1 圈 */
+        if ((loaded.servo_reserved & 2U) == 0U)
+        {
+            loaded.track_laps = TRACK_DEFAULT_LAPS;
+            loaded.servo_reserved |= 2U;
         }
         app_param_sanitize(&loaded);
         s_param = loaded;

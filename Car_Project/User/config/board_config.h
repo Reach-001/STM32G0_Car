@@ -62,12 +62,24 @@
 #define ADS7830_SWAP_SCL_SDA            1U
 
 #define TRACK_SENSOR_NUM                8U
-#define TRACK_WEIGHT_LIST               { -100, -75, -50, -25, 25, 50, 75, 100 }
-#define TRACK_DEFAULT_THRESHOLD         100U
+/* 传感器布局: CH0/CH7 最两侧靠前, CH1~CH6 后排一字排开, 黑线居中时位于 CH3/CH4 缝隙 (000[]000) */
+#define TRACK_WEIGHT_LIST               { -100, -72, -45, -18, 18, 45, 72, 100 }
+#define TRACK_CENTER_SENSORS_MASK       0x18U   /* 中间两路 CH3(bit3) + CH4(bit4) */
+#define TRACK_OUTER_SENSORS_MASK        0xC3U   /* 两侧外缘 CH0/CH1(左) + CH6/CH7(右) */
+#define TRACK_CENTER_GAP_ERR_MAX        30      /* |last_error| < 30 视为中缝附近，全白时直行而非外侧丢线 */
+#define TRACK_DEFAULT_THRESHOLD         193U
 #define TRACK_DEFAULT_BLACK_IS_HIGH     0U      /* 0: raw < th 为黑线; 1: raw > th 为黑线 */
 #define TRACK_DEFAULT_DIFF_MODE         1U      /* 1: 差分消环境光(lit - ambient); 0: 直采 */
-#define TRACK_LOST_MAX_COUNT            50U     /* 50 * 10ms = 500ms 连续丢线停车 */
+#define TRACK_LOST_MAX_COUNT            50U     /* 50 * 10ms = 500ms 连续外侧丢线停车 */
 #define TRACK_FAIL_SKIP_TICKS           50U     /* I2C 异常退避 50ms，避免阻塞主循环 */
+/* 停止线识别（后排水平对齐的 CH1~CH6 全黑，兼容 CH0/CH7 靠前先离开横线的几何结构）与多圈计数 */
+#define TRACK_STOP_LINE_MASK            0x7EU   /* 后排 6 路 CH1~CH6 全黑位掩码 (同时覆盖 8 路全黑 0xFF) */
+#define TRACK_DEFAULT_LAPS              1U      /* 默认巡线圈数（0=不限圈/禁用停止线停车） */
+#define TRACK_LAPS_MAX                  99U     /* 最大可设圈数 */
+#define TRACK_STOPLINE_START_SETTLE_MS  30U     /* 启动巡线后等待红外与采样稳定 (ms) */
+#define TRACK_STOPLINE_CLEAR_MS         40U     /* 离开停止线后连续非停止线确认时长 (ms) */
+#define TRACK_STOPLINE_CONFIRM_MS       8U      /* 连续后排 6 路全黑确认时长 (ms，覆盖连续 2 帧 4ms 采样) */
+#define TRACK_STOPLINE_COOLDOWN_MS      1000U   /* 过停止线后防重复计数冷却时长 (ms) */
 
 /* MOS (PB12): SI2302A NMOS 高电平开启红外发射管 */
 #define MOS_ACTIVE_LEVEL                GPIO_PIN_SET
@@ -105,9 +117,9 @@
 /* 舵机配置 - PB1 (TIM14_CH1, 50Hz, 1us 分辨率，默认保守限位防初次上电顶死) */
 #define SERVO_PULSE_MIN_US              500U
 #define SERVO_PULSE_MAX_US              2500U
-#define SERVO_DEFAULT_LEFT_US           1900U   /* 默认左限位 (-100%, 脉宽大为左) */
-#define SERVO_DEFAULT_CENTER_US         1500U   /* 默认中位 (0%) */
-#define SERVO_DEFAULT_RIGHT_US          1100U   /* 默认右限位 (+100%, 脉宽小为右) */
+#define SERVO_DEFAULT_LEFT_US           2187U   /* 实测标定左限位 (-100%, 脉宽大为左) */
+#define SERVO_DEFAULT_CENTER_US         1402U   /* 实测标定中位 (0%) */
+#define SERVO_DEFAULT_RIGHT_US          510U    /* 实测标定右限位 (+100%, 脉宽小为右) */
 
 /* 阿克曼转向几何参数（前轮舵机转向 + 后双轮电子差速） */
 #define ACKERMANN_WHEELBASE_MM          125.0f  /* 轴距 L = 125.0 mm */
@@ -142,7 +154,7 @@
  * 7. 默认控制与 PID 参数 (单位: 速度 mm/s)
  *===========================================================================*/
 #define SPEED_LIMIT_MAX_MMS             1100
-#define DEFAULT_TRACK_SPEED_MMS         400
+#define DEFAULT_TRACK_SPEED_MMS         500
 #define DEFAULT_REMOTE_MAX_SPEED_MMS    700
 #define DEFAULT_REMOTE_TURN_SPEED_MMS   450
 
@@ -153,10 +165,28 @@
 #define PID_VEL_INTEGRAL_MAX            4500.0f
 
 /* 阿克曼巡线转向外环 PD (输入误差 [-100, +100] -> 输出舵机打角比例 [-100%, +100%]) */
-#define DEFAULT_PID_STEER_KP            0.85f
+#define DEFAULT_PID_STEER_KP            0.65f
 #define DEFAULT_PID_STEER_KI            0.00f
-#define DEFAULT_PID_STEER_KD            0.35f
+#define DEFAULT_PID_STEER_KD            0.67f
 #define PID_STEER_INTEGRAL_MAX          50.0f
 #define PID_STEER_OUTPUT_MAX            100.0f
+
+/* 巡线高速防震荡 + 连续弯快收敛参数（直道微偏柔化抑抖，中大弯与换向零延迟快收敛） */
+#define TRACK_STEER_INNER_KNEE          20.0f   /* 内侧直道微偏拐点 (覆盖 CH3/CH4 ±18) */
+#define TRACK_STEER_INNER_GAIN          0.50f   /* 内侧微偏斜率: ±18 -> ±9.0, 稳住 700mm/s 直道 */
+#define TRACK_STEER_OUTER_LIN           0.72f   /* 中大弯段线性占比: CH2(±45)->±32.7, CH1(±72)->±62.8, CH0->±100 */
+#define TRACK_STEER_OUTER_QUAD          0.28f   /* 中大弯段二次占比，收敛快且不过冲 */
+#define TRACK_STEER_D_ALPHA             0.38f   /* 不完全微分低通系数 (临界阻尼，抑出弯余振) */
+#define TRACK_STEER_CENTER_D_MAX        6.0f    /* 回到中缝(err=0)时微分反打上限 (±6%)，刹住惯性且不反踢过线 */
+#define TRACK_STEER_SMALL_OUT_ALPHA     0.55f   /* 仅直道小幅微调区轻度平滑，中大弯与换向零滞后直通 */
+
+/* 巡线急弯减速与超差速转向辅助（弥补阿克曼最小转弯半径，遥控模式不启用） */
+#define TRACK_CURVE_SLOW_START          0.25f   /* 弯道强度 > 25% 开始平滑降速，直道保持全速 */
+#define TRACK_CURVE_FULL_STEER          0.80f   /* 弯道强度 >= 80% 达到满额降速与超差速助力 */
+#define TRACK_CURVE_MIN_SPEED_RATIO     0.52f   /* 急弯中心速度最低降至巡线基准速度的 52% */
+#define TRACK_CURVE_MIN_SPEED_MMS       120     /* 降速下限，避免低速设定下电机失速 */
+#define TRACK_CURVE_ACCEL_STEP_MMS      12.0f   /* 出弯速度恢复步进 (12mm/s per 10ms = 1200mm/s², 防连续弯冲车) */
+#define TRACK_DIFF_BOOST_START          0.35f   /* 弯道强度 > 35% 开始叠加后轮偏航超差速 */
+#define TRACK_DIFF_BOOST_MAX            1.35f   /* 满舵急弯叠加差速系数（内轮明确轻反转，强力缩半径） */
 
 #endif /* BOARD_CONFIG_H */

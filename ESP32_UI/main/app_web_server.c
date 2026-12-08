@@ -12,6 +12,7 @@
 #include "app_web_server.h"
 #include "app_car_state.h"
 #include "app_uart_stm32.h"
+#include "bsp_display.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -20,6 +21,8 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "nvs.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -129,6 +132,86 @@ static esp_err_t http_404_redirect_handler(httpd_req_t *req, httpd_err_code_t er
     return httpd_resp_send(req, NULL, 0);
 }
 
+static bool wifi_save_nvs_config(const char *ssid, const char *pass, char *err_buf, size_t err_sz);
+static bool wifi_apply_ap_config(const char *ssid, const char *pass, char *err_buf, size_t err_sz);
+
+static void ws_send_reply(httpd_req_t *req, const char *text)
+{
+    if (req == NULL || text == NULL) return;
+    httpd_ws_frame_t resp;
+    memset(&resp, 0, sizeof(resp));
+    resp.type = HTTPD_WS_TYPE_TEXT;
+    resp.payload = (uint8_t *)text;
+    resp.len = strlen(text);
+    (void)httpd_ws_send_frame(req, &resp);
+}
+
+static bool ws_try_handle_esp_cmd(httpd_req_t *req, const uint8_t *buf, size_t len)
+{
+    if (len < 4 || memcmp(buf, "ESP,", 4) != 0)
+    {
+        return false;
+    }
+    char cmd[260];
+    if (len >= sizeof(cmd)) len = sizeof(cmd) - 1;
+    memcpy(cmd, buf, len);
+    cmd[len] = '\0';
+    while (len > 0 && (cmd[len - 1] == '\r' || cmd[len - 1] == '\n'))
+    {
+        cmd[--len] = '\0';
+    }
+
+    if (strcmp(cmd, "ESP,WIFI,GET") == 0)
+    {
+        car_state_t st;
+        app_car_state_snapshot(&st);
+        char reply[128];
+        snprintf(reply, sizeof(reply), "ESP,WIFI,%s,%s\r\n", st.wifi_ssid, st.wifi_pass);
+        ws_send_reply(req, reply);
+        return true;
+    }
+
+    if (strncmp(cmd, "ESP,WIFI,SET,", 13) == 0)
+    {
+        car_state_t st;
+        app_car_state_snapshot(&st);
+        if (st.stm32_online && st.mode != 0)
+        {
+            ws_send_reply(req, "ERR,WIFI,请先停车再修改热点\r\n");
+            return true;
+        }
+        char *p_ssid = cmd + 13;
+        char *comma = strchr(p_ssid, ',');
+        if (comma == NULL)
+        {
+            ws_send_reply(req, "ERR,WIFI,格式错误\r\n");
+            return true;
+        }
+        *comma = '\0';
+        const char *p_pass = comma + 1;
+        char err[48] = {0};
+        if (!wifi_save_nvs_config(p_ssid, p_pass, err, sizeof(err)))
+        {
+            char reply[96];
+            snprintf(reply, sizeof(reply), "ERR,WIFI,%s\r\n", err[0] ? err : "参数无效");
+            ws_send_reply(req, reply);
+            return true;
+        }
+        /* 先把确认帧发回网页再切换 SoftAP，避免热更新瞬间断链导致前端收不到应答 */
+        char reply[64];
+        snprintf(reply, sizeof(reply), "OK,WIFI,%.24s\r\n", p_ssid);
+        ws_send_reply(req, reply);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        if (wifi_apply_ap_config(p_ssid, p_pass, err, sizeof(err)))
+        {
+            app_car_state_set_toast("网页已更新热点并保存");
+        }
+        return true;
+    }
+
+    return false;
+}
+
 /* WebSocket /ws 处理：接收来自浏览器（手机/平板/电脑）的控制与调参指令 */
 static esp_err_t ws_handler(httpd_req_t *req)
 {
@@ -185,7 +268,10 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (ws_pkt.type == HTTPD_WS_TYPE_TEXT || ws_pkt.type == HTTPD_WS_TYPE_BINARY)
     {
         ws_add_fd(fd);
-        app_uart_stm32_send_raw(buf, ws_pkt.len);
+        if (!ws_try_handle_esp_cmd(req, buf, ws_pkt.len))
+        {
+            app_uart_stm32_send_raw(buf, ws_pkt.len);
+        }
         app_car_state_lock();
         app_car_state_mut_locked()->ws_rx_cnt++;
         app_car_state_unlock();
@@ -303,6 +389,167 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     }
 }
 
+#define WIFI_NVS_NAMESPACE "wifi_cfg"
+
+static uint8_t s_ap_channel = CAR_WIFI_AP_CHANNEL;
+
+static bool is_valid_ascii_str(const char *s, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20U || c > 0x7EU)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void wifi_load_nvs_config(char *ssid, size_t ssid_sz, char *pass, size_t pass_sz)
+{
+    strncpy(ssid, CAR_WIFI_AP_SSID, ssid_sz - 1);
+    ssid[ssid_sz - 1] = '\0';
+    strncpy(pass, CAR_WIFI_AP_PASS, pass_sz - 1);
+    pass[pass_sz - 1] = '\0';
+
+    nvs_handle_t h = 0;
+    if (nvs_open(WIFI_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK)
+    {
+        return;
+    }
+
+    char tmp_ssid[33] = {0};
+    size_t len = sizeof(tmp_ssid);
+    if (nvs_get_str(h, "ssid", tmp_ssid, &len) == ESP_OK)
+    {
+        size_t slen = strlen(tmp_ssid);
+        if (slen >= 1 && slen <= CAR_WIFI_SSID_MAX_LEN && is_valid_ascii_str(tmp_ssid, slen))
+        {
+            strncpy(ssid, tmp_ssid, ssid_sz - 1);
+            ssid[ssid_sz - 1] = '\0';
+        }
+    }
+
+    char tmp_pass[65] = {0};
+    len = sizeof(tmp_pass);
+    if (nvs_get_str(h, "pass", tmp_pass, &len) == ESP_OK)
+    {
+        size_t plen = strlen(tmp_pass);
+        if ((plen == 0 || (plen >= 8 && plen <= CAR_WIFI_PASS_MAX_LEN)) && is_valid_ascii_str(tmp_pass, plen))
+        {
+            strncpy(pass, tmp_pass, pass_sz - 1);
+            pass[pass_sz - 1] = '\0';
+        }
+    }
+
+    nvs_close(h);
+}
+
+static void wifi_build_ap_cfg(wifi_config_t *ap_cfg, const char *ssid, const char *pass)
+{
+    memset(ap_cfg, 0, sizeof(*ap_cfg));
+    size_t slen = strlen(ssid);
+    size_t plen = strlen(pass);
+
+    memcpy(ap_cfg->ap.ssid, ssid, slen);
+    ap_cfg->ap.ssid_len = (uint8_t)slen;
+    ap_cfg->ap.channel = s_ap_channel;
+    ap_cfg->ap.max_connection = CAR_WIFI_AP_MAX_CONN;
+    ap_cfg->ap.pmf_cfg.required = false;
+
+    if (plen == 0)
+    {
+        ap_cfg->ap.authmode = WIFI_AUTH_OPEN;
+    }
+    else
+    {
+        memcpy(ap_cfg->ap.password, pass, plen);
+        ap_cfg->ap.authmode = WIFI_AUTH_WPA2_PSK;
+    }
+}
+
+static void wifi_sync_state(const char *ssid, const char *pass)
+{
+    app_car_state_lock();
+    car_state_t *st = app_car_state_mut_locked();
+    strncpy(st->wifi_ssid, ssid, sizeof(st->wifi_ssid) - 1);
+    st->wifi_ssid[sizeof(st->wifi_ssid) - 1] = '\0';
+    strncpy(st->wifi_pass, pass, sizeof(st->wifi_pass) - 1);
+    st->wifi_pass[sizeof(st->wifi_pass) - 1] = '\0';
+    app_car_state_unlock();
+}
+
+static bool wifi_save_nvs_config(const char *ssid, const char *pass, char *err_buf, size_t err_sz)
+{
+    if (ssid == NULL || pass == NULL)
+    {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "参数无效");
+        return false;
+    }
+
+    size_t slen = strlen(ssid);
+    size_t plen = strlen(pass);
+    if (slen < 1 || slen > CAR_WIFI_SSID_MAX_LEN || !is_valid_ascii_str(ssid, slen) || strchr(ssid, ',') != NULL)
+    {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "名称需1-24位英文数字");
+        return false;
+    }
+    if ((plen > 0 && plen < 8) || plen > CAR_WIFI_PASS_MAX_LEN || !is_valid_ascii_str(pass, plen) || strchr(pass, ',') != NULL)
+    {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "密码需留空或8-24位");
+        return false;
+    }
+
+    bsp_display_wait_flush_done();
+
+    nvs_handle_t h = 0;
+    esp_err_t ret = nvs_open(WIFI_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (ret != ESP_OK)
+    {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "NVS保存失败");
+        return false;
+    }
+
+    ret = nvs_set_str(h, "ssid", ssid);
+    if (ret == ESP_OK) ret = nvs_set_str(h, "pass", pass);
+    if (ret == ESP_OK) ret = nvs_commit(h);
+    nvs_close(h);
+    if (ret != ESP_OK)
+    {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "写入NVS失败");
+        return false;
+    }
+    return true;
+}
+
+static bool wifi_apply_ap_config(const char *ssid, const char *pass, char *err_buf, size_t err_sz)
+{
+    wifi_config_t ap_cfg;
+    wifi_build_ap_cfg(&ap_cfg, ssid, pass);
+    esp_err_t ret = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "esp_wifi_set_config failed: %s", esp_err_to_name(ret));
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "应用热点失败");
+        return false;
+    }
+
+    wifi_sync_state(ssid, pass);
+    ESP_LOGI(TAG, "Updated SoftAP SSID='%s' (auth=%s, ch=%u)",
+             ssid, pass[0] ? "WPA2" : "OPEN", (unsigned)s_ap_channel);
+    return true;
+}
+
+bool app_web_server_set_ap_config(const char *ssid, const char *pass, char *err_buf, size_t err_sz)
+{
+    if (!wifi_save_nvs_config(ssid, pass, err_buf, err_sz))
+    {
+        return false;
+    }
+    return wifi_apply_ap_config(ssid, pass, err_buf, err_sz);
+}
+
 void app_web_server_init(void)
 {
     s_ws_mutex = xSemaphoreCreateMutex();
@@ -320,18 +567,23 @@ void app_web_server_init(void)
                                                         NULL,
                                                         NULL));
 
-    wifi_config_t ap_cfg = {
-        .ap = {
-            .ssid = CAR_WIFI_AP_SSID,
-            .ssid_len = strlen(CAR_WIFI_AP_SSID),
-            .channel = CAR_WIFI_AP_CHANNEL,
-            .password = CAR_WIFI_AP_PASS,
-            .max_connection = CAR_WIFI_AP_MAX_CONN,
-            .authmode = WIFI_AUTH_WPA2_PSK,
-            .pmf_cfg = { .required = false },
-        },
-    };
+    /* 多车同场防同频干扰：按本机 MAC 自动分散到 1 / 6 / 11 信道 */
+    uint8_t mac[6] = {0};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP) == ESP_OK)
+    {
+        static const uint8_t chs[3] = { 1, 6, 11 };
+        s_ap_channel = chs[mac[5] % 3U];
+    }
 
+    char ssid[33];
+    char pass[65];
+    wifi_load_nvs_config(ssid, sizeof(ssid), pass, sizeof(pass));
+    wifi_sync_state(ssid, pass);
+
+    wifi_config_t ap_cfg;
+    wifi_build_ap_cfg(&ap_cfg, ssid, pass);
+
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -363,6 +615,6 @@ void app_web_server_init(void)
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uri_ws));
     ESP_ERROR_CHECK(httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, http_404_redirect_handler));
 
-    ESP_LOGI(TAG, "Wi-Fi SoftAP '%s' (pass '%s') + HTTP/WS server @ http://192.168.4.1 ready",
-             CAR_WIFI_AP_SSID, CAR_WIFI_AP_PASS);
+    ESP_LOGI(TAG, "Wi-Fi SoftAP '%s' (pass '%s', ch %u) + HTTP/WS server @ http://192.168.4.1 ready",
+             ssid, pass[0] ? pass : "<OPEN>", (unsigned)s_ap_channel);
 }

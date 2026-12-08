@@ -106,7 +106,27 @@ static void track_recompute_metrics(void)
     s_data.mask = mask;
     s_data.lost = (count == 0);
     s_data.cross = (count >= (int32_t)((TRACK_SENSOR_NUM * 2U) / 3U));
-    s_data.error = (count > 0) ? (int16_t)(sum_weight / count) : 0;
+    if ((mask & TRACK_STOP_LINE_MASK) == TRACK_STOP_LINE_MASK)
+    {
+        /* 后排 6 路全黑正在过横线/停止线，强制偏差回 0，避免靠前的 CH0/CH7 单侧先离线拉偏车身 */
+        s_data.error = 0;
+    }
+    else if (((mask & 0x81U) == 0x01U) && (count > 1))
+    {
+        /* 左前探头 CH0 单侧触发（排除 CH0+CH7 同时压横线）：优先按前排抢舵，不被仍在直道上的后排稀释 */
+        int16_t avg = (int16_t)(sum_weight / count);
+        s_data.error = (avg < -85) ? avg : -85;
+    }
+    else if (((mask & 0x81U) == 0x80U) && (count > 1))
+    {
+        /* 右前探头 CH7 单侧触发（排除 CH0+CH7 同时压横线）：优先按前排抢舵 */
+        int16_t avg = (int16_t)(sum_weight / count);
+        s_data.error = (avg > 85) ? avg : 85;
+    }
+    else
+    {
+        s_data.error = (count > 0) ? (int16_t)(sum_weight / count) : 0;
+    }
 }
 
 static bool track_read_pair(uint8_t *dst_array)
@@ -177,15 +197,8 @@ static void track_finish_surface_cal(bool is_white)
     }
     else
     {
-        /* 黑底/黑线：取最接近黑线的 2 路均值，同时兼容整块黑底和单条黑胶带 */
-        if (s_black_is_high)
-        {
-            val = (uint8_t)(((uint16_t)sorted[6] + (uint16_t)sorted[7] + 1U) / 2U);
-        }
-        else
-        {
-            val = (uint8_t)(((uint16_t)sorted[0] + (uint16_t)sorted[1] + 1U) / 2U);
-        }
+        /* 黑底/窄黑线：取最暗单路，避免窄黑线仅压满 1 路时被相邻白面通道拉高阈值 */
+        val = s_black_is_high ? sorted[TRACK_SENSOR_NUM - 1U] : sorted[0];
         s_black_valid = true;
         s_black_val = val;
         s_cal_evt.black_just_done = true;

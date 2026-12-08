@@ -19,6 +19,7 @@ static const char *TAG = "bsp_display";
 static esp_lcd_panel_io_handle_t s_io_handle = NULL;
 static lv_display_t             *s_disp = NULL;
 static uint8_t                   s_backlight_pct = 85;
+static volatile bool             s_flushing = false;
 
 typedef struct
 {
@@ -61,6 +62,7 @@ static bool IRAM_ATTR lcd_on_color_trans_done(esp_lcd_panel_io_handle_t panel_io
 {
     (void)panel_io;
     (void)edata;
+    s_flushing = false;
     lv_display_t *disp = (lv_display_t *)user_ctx;
     if (disp != NULL)
     {
@@ -88,9 +90,18 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px
         (uint8_t)((area->y2 >> 8) & 0xFF), (uint8_t)(area->y2 & 0xFF),
     };
 
+    s_flushing = true;
     ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(s_io_handle, 0x2A, col, sizeof(col)));
     ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(s_io_handle, 0x2B, row, sizeof(row)));
     ESP_ERROR_CHECK(esp_lcd_panel_io_tx_color(s_io_handle, 0x2C, px_map, px_cnt * 2U));
+}
+
+void bsp_display_wait_flush_done(void)
+{
+    for (int i = 0; i < 50 && s_flushing; i++)
+    {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
 }
 
 static void backlight_init(void)

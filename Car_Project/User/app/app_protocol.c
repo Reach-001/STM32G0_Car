@@ -192,6 +192,7 @@ void app_protocol_send_stat(void)
     const bsp_battery_info_t *bat = bsp_battery_get_info();
     const app_control_state_t *ctrl = app_control_get_state();
     const bsp_track_data_t *trk = bsp_track_get_data();
+    const app_param_t *p = app_param_get();
 
     char line[112];
     (void)snprintf(line,
@@ -207,12 +208,16 @@ void app_protocol_send_stat(void)
                    (int)ctrl->target_vr_mms,
                    (int)trk->error,
                    bsp_track_is_ir_active() ? 1U : 0U,
-                   trk->lost ? 1U : 0U);
+                   app_car_is_track_lost() ? 1U : 0U);
     (void)bsp_uart_link_write_str(line);
-    (void)snprintf(line, sizeof(line), "SAFE,%u,%u,%u\r\n",
+    (void)snprintf(line, sizeof(line), "SAFE,%u,%u,%u,%u,%u,%lu,%lu\r\n",
                    app_car_is_estop_locked() ? 1U : 0U,
                    (unsigned)bsp_track_get_cal_state(),
-                   (unsigned)app_car_get_stop_reason());
+                   (unsigned)app_car_get_stop_reason(),
+                   (unsigned)app_car_get_lap_count(),
+                   (unsigned)p->track_laps,
+                   (unsigned long)app_car_get_track_elapsed_ms(),
+                   (unsigned long)app_car_get_last_lap_ms());
     (void)bsp_uart_link_write_str(line);
 }
 
@@ -341,12 +346,13 @@ void app_protocol_send_params(void)
 
     (void)snprintf(line,
                    sizeof(line),
-                   "PARAM,TRK,%u,%u,%u,%u,%u\r\n",
+                   "PARAM,TRK,%u,%u,%u,%u,%u,%u\r\n",
                    (unsigned)p->track_threshold,
                    (unsigned)p->track_black_is_high,
                    (unsigned)p->track_diff_mode,
                    app_car_get_manual_mos() ? 1U : 0U,
-                   (unsigned)p->telemetry_period_ms);
+                   (unsigned)p->telemetry_period_ms,
+                   (unsigned)p->track_laps);
     (void)bsp_uart_link_write_str(line);
 }
 
@@ -474,6 +480,14 @@ static void handle_line(char *line)
         else if (strcmp(tok[1], "DIFF") == 0 && (v == 0 || v == 1))
         {
             p->track_diff_mode = (uint8_t)v;
+        }
+        else if (strcmp(tok[1], "LAPS") == 0 && v >= 0 && v <= (int32_t)TRACK_LAPS_MAX)
+        {
+            p->track_laps = (uint8_t)v;
+            app_param_sanitize(p);
+            (void)bsp_uart_link_write_str("OK,TRK\r\n");
+            app_protocol_send_stat();
+            return;
         }
         else
         {

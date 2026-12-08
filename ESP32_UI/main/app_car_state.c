@@ -28,11 +28,14 @@ void app_car_state_init(void)
     s_state.pid_r[0] = 2.80f; s_state.pid_r[1] = 0.60f; s_state.pid_r[2] = 0.05f;
     s_state.pid_s[0] = 0.85f; s_state.pid_s[1] = 0.00f; s_state.pid_s[2] = 0.35f;
     s_state.tel_period_ms = 100;
+    s_state.track_laps = 1;
     s_state.servo_pulse_us = 1500;
     s_state.servo_angle_deg = 0;
     s_state.servo_left_us = 1900;
     s_state.servo_center_us = 1500;
     s_state.servo_right_us = 1100;
+    strncpy(s_state.wifi_ssid, "Reach_Car", sizeof(s_state.wifi_ssid) - 1);
+    strncpy(s_state.wifi_pass, "12345678", sizeof(s_state.wifi_pass) - 1);
 }
 
 void app_car_state_lock(void)

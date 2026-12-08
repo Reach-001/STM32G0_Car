@@ -12,5 +12,6 @@
 lv_display_t *bsp_display_init(void);
 void          bsp_display_set_backlight(uint8_t percent);
 uint8_t       bsp_display_get_backlight(void);
+void          bsp_display_wait_flush_done(void);
 
 #endif /* BSP_DISPLAY_H */
